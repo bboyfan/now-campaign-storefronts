@@ -43,12 +43,10 @@
       });
     };
     [
-      ['Average order', cfg.summary.averageOrder || ''],
-      ['Pending orders', String(cfg.summary.pendingOrders || 0)],
-      ['Cancelled orders', String(cfg.summary.cancelledOrders || 0)],
-      ['Refunded orders', String(cfg.summary.refundedOrders || 0)],
-      ['Campaign subtotal', cfg.summary.campaignSubtotal || ''],
-      ['Refunded units', String(cfg.summary.refundedUnits || 0)]
+      [cfg.i18n.averageOrder, cfg.summary.averageOrder || ''],
+      [cfg.i18n.pendingOrders, String(cfg.summary.pendingOrders || 0)],
+      [cfg.i18n.campaignSubtotal, cfg.summary.campaignSubtotal || ''],
+      [cfg.i18n.refundedUnits, String(cfg.summary.refundedUnits || 0)]
     ].forEach(function (item) {
       if (hasMetric(item[0])) return;
       var box = el('div');

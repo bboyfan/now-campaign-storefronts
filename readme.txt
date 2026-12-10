@@ -171,12 +171,16 @@ No. External reports are designed around aggregate sales metrics and product per
 * Added immediate pause/resume controls for campaign sales while preserving historical attribution.
 * Added cancelled and refunded order counts to campaign reports.
 * Fixed Campaign order lookup on legacy WooCommerce order storage by avoiding unsupported order meta queries.
-* Fixed Campaign Editor section rendering and optional JSON saves.
+* Fixed Campaign Editor section rendering and optional JSON saves; missing editor payloads no longer erase stored data.
+* Fixed invalid campaign schedule dates being silently accepted.
 * Fixed orphaned campaign products disappearing instead of falling back to the first active section.
-* Aligned classic Campaign settings with the Campaign Editor pause wording and schedule validation.
-* Batched campaign order reads for stock and reports instead of loading every order into memory.
+* Fixed paused and cross-Campaign sections rendering or remaining purchasable.
+* Paused Campaigns now block existing cart and Store API checkout.
+* Batched campaign order reads for stock and reports using a stable ID cursor instead of offset pagination.
+* Campaign report pending orders remain an all-time Campaign count; refunded orders include partial and quantity-only refunds.
+* Campaign report summary and product performance share one paid-order traversal.
 * Added cancelled and refunded order counts to the admin report summary.
-* Reduced repeated campaign product list queries and report scans.
+* Reduced repeated campaign product list queries.
 * Added local WP-CLI integration coverage for stock, pause, section and report behavior.
 
 = 1.4.6 =

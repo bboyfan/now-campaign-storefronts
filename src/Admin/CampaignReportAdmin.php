@@ -53,8 +53,6 @@ final class CampaignReportAdmin {
 				'summary'    => [
 					'campaignSubtotal' => wp_kses_post( wc_price( (float) ( $summary['campaign_subtotal'] ?? 0 ) ) ),
 					'pendingOrders'    => (int) ( $summary['pending_orders'] ?? 0 ),
-					'cancelledOrders'  => (int) ( $summary['cancelled_orders'] ?? 0 ),
-					'refundedOrders'   => (int) ( $summary['refunded_orders'] ?? 0 ),
 					'refundedUnits'    => (int) ( $summary['refunded_units'] ?? 0 ),
 					'averageOrder'     => wp_kses_post( wc_price( $averageOrder ) ),
 				],
@@ -75,6 +73,10 @@ final class CampaignReportAdmin {
 					'saved'                => __( 'Report settings saved.', 'now-campaign-storefronts' ),
 					'copied'               => __( 'Link copied.', 'now-campaign-storefronts' ),
 					'passwordCopied'       => __( 'Password copied.', 'now-campaign-storefronts' ),
+					'averageOrder'         => __( 'Average order', 'now-campaign-storefronts' ),
+					'pendingOrders'        => __( 'Pending orders', 'now-campaign-storefronts' ),
+					'campaignSubtotal'     => __( 'Campaign subtotal', 'now-campaign-storefronts' ),
+					'refundedUnits'        => __( 'Refunded units', 'now-campaign-storefronts' ),
 				],
 			]
 		);
