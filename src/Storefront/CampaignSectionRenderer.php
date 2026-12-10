@@ -35,41 +35,20 @@ final class CampaignSectionRenderer {
 			$sections = [ new CampaignSection( 0, $campaignId, '', '', 0, CampaignSection::LAYOUT_QUICK_ORDER, 'active', 0 ) ];
 		}
 
-		$sectionsById = [];
-		foreach ( $allSections as $section ) {
-			$sectionsById[ $section->id ] = $section;
-		}
-		foreach ( $sections as $section ) {
-			$sectionsById[ $section->id ] = $section;
-		}
-
+		$eligible = $this->sections->eligibleSections(
+			$campaignId,
+			array_map( static fn( CampaignProduct $product ): int => $product->sectionId, $products ),
+			$allSections
+		);
 		$bySection = [];
 		foreach ( $sections as $section ) {
 			$bySection[ $section->id ] = [];
 		}
-		$firstSectionId = $sections[0]->id;
-		$unknownSections = [];
 		foreach ( $products as $product ) {
-			if ( $product->sectionId > 0 ) {
-				$section = $sectionsById[ $product->sectionId ] ?? null;
-				if ( $section ) {
-					if ( $section->isAvailableForCampaign( $campaignId ) ) {
-						$bySection[ $section->id ][] = $product;
-					}
-					continue;
-				}
-
-				if ( ! array_key_exists( $product->sectionId, $unknownSections ) ) {
-					$unknownSections[ $product->sectionId ] = $this->sections->find( $product->sectionId );
-				}
-				if ( null !== $unknownSections[ $product->sectionId ] ) {
-					// The section exists but belongs to another Campaign.
-					continue;
-				}
+			if ( ! array_key_exists( $product->sectionId, $eligible ) ) {
+				continue;
 			}
-			// Legacy campaigns can contain products whose section was removed.
-			// Keep them visible in the first active section instead of hiding them.
-			$bySection[ $firstSectionId ][] = $product;
+			$bySection[ $eligible[ $product->sectionId ] ][] = $product;
 		}
 
 		ob_start();

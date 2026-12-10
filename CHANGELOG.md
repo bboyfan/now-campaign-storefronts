@@ -13,12 +13,14 @@ All notable changes to NOW Campaign Storefronts for WooCommerce are documented h
 ### Fixed
 
 - Campaign order lookup now works on both legacy WooCommerce order storage and HPOS; legacy stores no longer ignore campaign meta queries.
-- Campaign Editor preserves stored optional JSON when the editor payload is absent, and rejects invalid schedule dates.
+- Campaign Editor preserves stored optional JSON when the editor payload is absent, rejects incomplete section/product saves, and rejects invalid schedule dates.
 - Campaign stock releases quota for cancelled orders and partial refunds.
-- Orphaned campaign products now fall back to the first active section instead of disappearing.
+- Orphaned campaign products fall back to the first active section, but remain unavailable when all sections are paused.
 - Paused sections and sections from another Campaign no longer render or remain purchasable.
 - Paused Campaigns now block existing cart and Store API checkout.
 - Bricks Campaign Products Query follows Campaign lifecycle and section visibility.
+- Campaign report date and time filters consistently use the store timezone for local inputs.
+- Campaign Price labels in the editor and variation picker can now be translated.
 
 ### Changed
 

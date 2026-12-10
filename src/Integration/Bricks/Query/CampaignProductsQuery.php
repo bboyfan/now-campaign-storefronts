@@ -52,20 +52,18 @@ final class CampaignProductsQuery {
 			return [];
 		}
 		$products = $this->repository->forCampaign( $campaignId, true );
-		$sectionCache = [];
+		if ( ! $products ) {
+			return [];
+		}
+		$eligible = $this->sections->eligibleSections(
+			$campaignId,
+			array_map( static fn( CampaignProduct $product ): int => $product->sectionId, $products ),
+			$this->sections->forCampaign( $campaignId )
+		);
 		return array_values(
 			array_filter(
 				$products,
-				function ( CampaignProduct $product ) use ( $campaignId, &$sectionCache ): bool {
-					if ( $product->sectionId <= 0 ) {
-						return true;
-					}
-					if ( ! array_key_exists( $product->sectionId, $sectionCache ) ) {
-						$sectionCache[ $product->sectionId ] = $this->sections->find( $product->sectionId );
-					}
-					$section = $sectionCache[ $product->sectionId ];
-					return null === $section || $section->isAvailableForCampaign( $campaignId );
-				}
+				static fn( CampaignProduct $product ): bool => array_key_exists( $product->sectionId, $eligible )
 			)
 		);
 	}

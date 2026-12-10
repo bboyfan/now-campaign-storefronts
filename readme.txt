@@ -171,12 +171,14 @@ No. External reports are designed around aggregate sales metrics and product per
 * Added immediate pause/resume controls for campaign sales while preserving historical attribution.
 * Added cancelled and refunded order counts to campaign reports.
 * Fixed Campaign order lookup on legacy WooCommerce order storage by avoiding unsupported order meta queries.
-* Fixed Campaign Editor section rendering and optional JSON saves; missing editor payloads no longer erase stored data.
+* Fixed Campaign Editor section rendering and optional JSON saves; incomplete section/product saves no longer change existing assignments.
 * Fixed invalid campaign schedule dates being silently accepted.
-* Fixed orphaned campaign products disappearing instead of falling back to the first active section.
+* Orphaned campaign products fall back to the first active section and remain unavailable when all sections are paused.
 * Fixed paused and cross-Campaign sections rendering or remaining purchasable.
 * Paused Campaigns now block existing cart and Store API checkout.
 * Bricks Campaign Products Query now follows Campaign lifecycle and section visibility.
+* Campaign report date and time filters consistently use the store timezone for local inputs.
+* Campaign Price in the editor and variation picker is now translatable.
 * Batched campaign order reads for stock and reports using a stable ID cursor instead of offset pagination.
 * Campaign report pending orders remain an all-time Campaign count; refunded orders include partial and quantity-only refunds.
 * Campaign report summary and product performance share one paid-order traversal.

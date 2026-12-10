@@ -107,7 +107,7 @@
         '<div class="nowcastf-editor-product-reference"><span>Woo price</span><strong>' + (product.wooPriceHtml || '') + '</strong><div class="nowcastf-stock-html">' + (product.stockHtml || '') + '</div></div>' +
       '</div>' +
       '<div class="nowcastf-editor-product-fields">' +
-        '<label><span>Campaign Price</span><input type="text" class="wc_input_price" inputmode="decimal" value="' + escapeHtml(product.campaignPrice) + '" data-product-price required><small data-saving-preview>' + savingsText(product.wooPrice, product.campaignPrice) + '</small></label>' +
+        '<label><span>' + escapeHtml(config.i18n.campaignPrice) + '</span><input type="text" class="wc_input_price" inputmode="decimal" value="' + escapeHtml(product.campaignPrice) + '" data-product-price required><small data-saving-preview>' + savingsText(product.wooPrice, product.campaignPrice) + '</small></label>' +
         '<label><span>' + escapeHtml(config.i18n.campaignLimit || 'Campaign limit') + '</span><input type="number" min="1" step="1" inputmode="numeric" value="' + (Number(product.campaignLimit) > 0 ? Number(product.campaignLimit) : '') + '" data-product-limit placeholder="' + escapeHtml(config.i18n.unlimited || 'Unlimited') + '"><small>' + escapeHtml((config.i18n.sold || 'Sold') + ': ' + Number(product.soldQuantity || 0) + (product.remaining !== null && product.remaining !== undefined ? ' · ' + (config.i18n.remaining || 'Remaining') + ': ' + Number(product.remaining) : '')) + '</small></label>' +
         '<label><span>' + escapeHtml(config.i18n.displayStatus || 'Display status') + '</span><select data-product-status><option value="active"' + (product.status === 'active' ? ' selected' : '') + '>' + escapeHtml(config.i18n.visible || 'Visible') + '</option><option value="paused"' + (product.status === 'paused' ? ' selected' : '') + '>' + escapeHtml(config.i18n.hidden || 'Hidden') + '</option></select></label>' +
         '<label class="wide"><span>' + escapeHtml(config.i18n.campaignProductCopy || 'Campaign product copy') + '</span><textarea rows="2" data-product-copy placeholder="' + escapeHtml(config.i18n.campaignProductCopyPlaceholder || 'Used only in this campaign and does not change the WooCommerce product description.') + '">' + escapeHtml(product.campaignCopy || '') + '</textarea></label>' +
@@ -213,7 +213,7 @@
         '<span class="nowcastf-picker-item-name"><strong>' + escapeHtml(item.variationName || item.productName) + '</strong><small>' + (item.sku ? 'SKU ' + escapeHtml(item.sku) : (data.type === 'simple' ? 'Simple product' : 'Variation')) + '</small></span>' +
         '<span class="nowcastf-picker-item-stock">' + (item.stockHtml || '') + '</span>' +
         '<span class="nowcastf-picker-item-price">' + (item.wooPriceHtml || '') + '</span>' +
-        '<label class="nowcastf-picker-campaign-price">Campaign Price<input type="text" class="wc_input_price" inputmode="decimal" value="' + escapeHtml(item.wooPrice) + '" data-picker-price' + disabled + '></label>' +
+        '<label class="nowcastf-picker-campaign-price">' + escapeHtml(config.i18n.campaignPrice) + '<input type="text" class="wc_input_price" inputmode="decimal" value="' + escapeHtml(item.wooPrice) + '" data-picker-price' + disabled + '></label>' +
         (isExisting ? '<span class="nowcastf-picker-existing">Already added</span>' : '') +
       '</label>';
     }).join('');

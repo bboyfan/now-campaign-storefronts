@@ -317,6 +317,32 @@ final class CampaignEditor {
 		$rawProducts = $this->optionalJsonField( 'products_json' );
 		$products    = null === $rawProducts ? null : $this->sanitizeProductsPayload( $this->decodeJsonArray( $rawProducts ) );
 
+		// Sections and Campaign items form one structural payload: items are
+		// positioned inside sections. Applying only one half would delete or
+		// reparent the other, so an unpaired payload is rejected before any write.
+		if ( ( null === $sections ) !== ( null === $products ) ) {
+			wp_die(
+				esc_html__( 'The Campaign editor submitted product sections and Campaign items separately. Reload the editor and try again.', 'now-campaign-storefronts' ),
+				esc_html__( 'Incomplete Campaign data', 'now-campaign-storefronts' ),
+				[ 'response' => 400, 'back_link' => true ]
+			);
+		}
+
+		// A paired payload must map every Campaign item to a submitted section.
+		// Remapping unknown keys to the first section would silently move items.
+		if ( null !== $sections ) {
+			$submittedSectionKeys = array_fill_keys( array_column( $sections, 'client_key' ), true );
+			foreach ( $products as $product ) {
+				if ( ! isset( $submittedSectionKeys[ $product['section_key'] ] ) ) {
+					wp_die(
+						esc_html__( 'A Campaign item references a product section that was not submitted. Reload the editor and try again.', 'now-campaign-storefronts' ),
+						esc_html__( 'Incomplete Campaign data', 'now-campaign-storefronts' ),
+						[ 'response' => 400, 'back_link' => true ]
+					);
+				}
+			}
+		}
+
 		$rawSectionDesign = $this->optionalJsonField( 'section_design_json' );
 		$sectionDesign    = null === $rawSectionDesign ? null : $this->sanitizeSectionDesignPayload( $this->decodeJsonArray( $rawSectionDesign ) );
 		if ( null !== $sectionDesign && null !== $sections ) {
@@ -379,32 +405,17 @@ final class CampaignEditor {
 				$this->updateMeta( $campaignId, Meta::DESIGN, $design );
 			}
 
-			$existingSections = $this->sections->forCampaign( $campaignId );
 			if ( null !== $sections ) {
 				$keyMap = $this->sectionService->save( $campaignId, $sections, false );
-			} else {
-				$keyMap = [];
-				foreach ( $existingSections as $existingSection ) {
-					$keyMap[ 'section-' . $existingSection->id ] = $existingSection->id;
-				}
-			}
-			$fallbackSectionId = $keyMap ? (int) reset( $keyMap ) : $this->sectionService->ensureDefault( $campaignId );
-
-			if ( null !== $sectionDesign && null === $sections ) {
-				foreach ( $existingSections as $index => $existingSection ) {
-					$clientKey = 'section-' . $existingSection->id;
-					$design = $sectionDesign[ $clientKey ] ?? $sectionDesign[ $index ] ?? [];
-					$this->sections->updateDesign( $existingSection->id, $campaignId, $design );
-				}
-			}
-
-			if ( null !== $products ) {
 				$productInput = [];
 				foreach ( $products as $product ) {
-					$sectionKey = $product['section_key'];
+					$sectionId = (int) ( $keyMap[ $product['section_key'] ] ?? 0 );
+					if ( $sectionId <= 0 ) {
+						throw new \RuntimeException( 'Campaign item section reference did not resolve.' );
+					}
 					$productInput[] = [
 						'saleable_id'    => $product['saleable_id'],
-						'section_id'     => (int) ( $keyMap[ $sectionKey ] ?? $fallbackSectionId ),
+						'section_id'     => $sectionId,
 						'campaign_price' => $product['campaign_price'],
 						'campaign_limit' => $product['campaign_limit'],
 						'campaign_copy'  => $product['campaign_copy'],
@@ -413,6 +424,12 @@ final class CampaignEditor {
 					];
 				}
 				$this->campaignProductService->replace( $campaignId, $productInput, false );
+			} elseif ( null !== $sectionDesign ) {
+				foreach ( $this->sections->forCampaign( $campaignId ) as $index => $existingSection ) {
+					$clientKey = 'section-' . $existingSection->id;
+					$design = $sectionDesign[ $clientKey ] ?? $sectionDesign[ $index ] ?? [];
+					$this->sections->updateDesign( $existingSection->id, $campaignId, $design );
+				}
 			}
 			$this->updateMeta( $campaignId, Meta::EDITOR_REVISION, $currentRevision + 1 );
 			$this->commitTransaction();
@@ -556,6 +573,7 @@ final class CampaignEditor {
 				'products' => __( 'Products', 'now-campaign-storefronts' ),
 				'productAuthorityHelp' => __( 'Campaign items store only campaign price, campaign limit, campaign copy, and display status. WooCommerce remains authoritative for name, image, and stock.', 'now-campaign-storefronts' ),
 				'campaignLimit' => __( 'Campaign limit', 'now-campaign-storefronts' ),
+				'campaignPrice' => __( 'Campaign Price', 'now-campaign-storefronts' ),
 				'unlimited' => __( 'Unlimited', 'now-campaign-storefronts' ),
 				'sold' => __( 'Sold', 'now-campaign-storefronts' ),
 				'remaining' => __( 'Remaining', 'now-campaign-storefronts' ),

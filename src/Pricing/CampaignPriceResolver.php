@@ -29,11 +29,9 @@ final class CampaignPriceResolver {
 		if ( $item->productId !== $productId || $item->variationId !== $variationId ) {
 			return null;
 		}
-		if ( $item->sectionId > 0 ) {
-			$section = $this->sections->find( $item->sectionId );
-			if ( $section && ! $section->isAvailableForCampaign( $item->campaignId ) ) {
-				return null;
-			}
+		$eligible = $this->sections->eligibleSections( $item->campaignId, [ $item->sectionId ] );
+		if ( ! array_key_exists( $item->sectionId, $eligible ) ) {
+			return null;
 		}
 		return $item;
 	}

@@ -24,6 +24,7 @@ use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductSer
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
+use Bboyfan\NowCampaignStorefronts\Integration\Bricks\Query\CampaignProductsQuery;
 use Bboyfan\NowCampaignStorefronts\Order\CampaignOrderQuery;
 use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
@@ -162,6 +163,18 @@ try {
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
 	$check( false === strpos( $rendered, $product->get_name() ), 'A paused section does not leak its products into another section.' );
 	$resolver = new \Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver( $campaigns, $products, $sections );
+	$bricksQuery = new CampaignProductsQuery( $products, $sections, $campaigns );
+	$bricksProducts = static function ( int $bricksCampaignId ) use ( $bricksQuery ): array {
+		global $post;
+		$previous = $post;
+		$post     = get_post( $bricksCampaignId );
+		try {
+			$items = $bricksQuery->run( [], (object) [ 'object_type' => CampaignProductsQuery::TYPE ] );
+			return is_array( $items ) ? $items : [];
+		} finally {
+			$post = $previous;
+		}
+	};
 	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A paused section is not purchasable.' );
 	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'active' ], [ 'id' => $sectionId ], [ '%s' ], [ '%d' ] );
 
@@ -169,6 +182,8 @@ try {
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
 	$check( false !== strpos( $rendered, $product->get_name() ), 'An orphaned section still renders in the first active section.' );
 	$check( null !== $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'An orphaned section remains purchasable.' );
+	$bricksOrphan = $bricksProducts( $campaignId );
+	$check( 1 === count( $bricksOrphan ) && $campaignProduct->id === $bricksOrphan[0]->id, 'Bricks keeps an orphaned section product in the first active section.' );
 	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => $sectionId ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
 
 	$otherCampaignId = wp_insert_post(
@@ -188,6 +203,7 @@ try {
 		$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
 		$check( false === strpos( $rendered, $product->get_name() ), 'A section belonging to another Campaign is not rendered.' );
 		$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A section belonging to another Campaign is not purchasable.' );
+		$check( [] === $bricksProducts( $campaignId ), 'Bricks excludes a section belonging to another Campaign.' );
 		$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => $sectionId ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
 	}
 
@@ -195,7 +211,60 @@ try {
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
 	$check( false === strpos( $rendered, $product->get_name() ), 'All-paused Sections do not resurrect products through fallback.' );
 	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A product in an all-paused Campaign is not purchasable.' );
+	$check( [] === $bricksProducts( $campaignId ), 'Bricks excludes every product when all Sections are paused.' );
+
+	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => 999999 ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false === strpos( $rendered, $product->get_name() ), 'All-paused Sections do not adopt a missing section.' );
+	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A missing section in an all-paused Campaign is not purchasable.' );
+	$check( [] === $bricksProducts( $campaignId ), 'Bricks excludes a missing section when all Sections are paused.' );
+
+	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => 0 ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false === strpos( $rendered, $product->get_name() ), 'All-paused Sections do not adopt an unassigned product.' );
+	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'An unassigned product in an all-paused Campaign is not purchasable.' );
+	$check( [] === $bricksProducts( $campaignId ), 'Bricks excludes an unassigned product when all Sections are paused.' );
+
+	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => $sectionId ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
 	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'active' ], [ 'campaign_id' => $campaignId ], [ '%s' ], [ '%d' ] );
+
+	$legacyCampaignId = wp_insert_post(
+		[
+			'post_type'   => 'nowcastf_campaign',
+			'post_status' => 'publish',
+			'post_title'  => 'NOW Campaign Without Sections ' . $suffix,
+			'post_name'   => 'now-campaign-without-sections-' . strtolower( $suffix ),
+		],
+		true
+	);
+	$check( ! is_wp_error( $legacyCampaignId ), 'A Campaign without Sections was created.' );
+	if ( ! is_wp_error( $legacyCampaignId ) ) {
+		$created['campaigns'][] = (int) $legacyCampaignId;
+		$productService->replace(
+			(int) $legacyCampaignId,
+			[
+				[
+					'saleable_id'    => $product->get_id(),
+					'section_id'     => 0,
+					'campaign_price' => '90',
+					'campaign_limit' => 0,
+					'status'         => 'active',
+					'display_order'  => 0,
+				],
+			],
+			false
+		);
+		$legacyProduct = $products->forCampaign( (int) $legacyCampaignId )[0] ?? null;
+		$check( $legacyProduct instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct, 'A product was assigned to a Campaign without Sections.' );
+		if ( $legacyProduct instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct ) {
+			$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $legacyCampaignId . '"]' );
+			$check( false !== strpos( $rendered, 'data-campaign-section="0"' ), 'A Campaign without Sections keeps the synthetic section.' );
+			$check( false !== strpos( $rendered, $product->get_name() ), 'A Campaign without Sections renders its products.' );
+			$check( null !== $resolver->resolve( (int) $legacyCampaignId, $legacyProduct->id, $product->get_id(), 0 ), 'A Campaign without Sections keeps its products purchasable.' );
+			$legacyBricks = $bricksProducts( (int) $legacyCampaignId );
+			$check( 1 === count( $legacyBricks ) && $legacyProduct->id === $legacyBricks[0]->id, 'Bricks lists products when the Campaign has no Sections.' );
+		}
+	}
 
 	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'status' => 'paused' ], [ 'id' => $campaignProduct->id ], [ '%s' ], [ '%d' ] );
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
@@ -304,6 +373,40 @@ try {
 	);
 	$check( in_array( $laterId, $seenIds, true ), 'A status change in an earlier batch does not skip a later Campaign order.' );
 	$check( count( $seenIds ) >= 100, 'Campaign order traversal remains bounded and continues past one batch.' );
+
+	$siteTimezone = (string) get_option( 'timezone_string' );
+	$siteOffset   = (string) get_option( 'gmt_offset' );
+	update_option( 'timezone_string', 'America/Los_Angeles' );
+	update_option( 'gmt_offset', '-8' );
+	try {
+		$datedOrder = $makeOrder();
+		$created['orders'][] = $datedOrder->get_id();
+		$datedOrder->set_date_created( gmmktime( 2, 0, 0, 1, 15, 2098 ) );
+		$datedOrder->save();
+
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-14', '2098-01-14' );
+		$check( 1 === (int) $report['orders'], 'A local date-only report includes an order inside that GMT day.' );
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-15', '2098-01-15' );
+		$check( 0 === (int) $report['orders'], 'A local date-only report excludes the previous GMT day.' );
+
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-14 18:00', null );
+		$check( 1 === (int) $report['orders'], 'A local report time is converted before the GMT comparison.' );
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-14 18:01', null );
+		$check( 0 === (int) $report['orders'], 'A later local report time excludes the earlier GMT order.' );
+
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-14T18:00:00-08:00', null );
+		$check( 1 === (int) $report['orders'], 'A report time with an explicit offset is normalized to GMT.' );
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-15T02:00:00Z', null );
+		$check( 1 === (int) $report['orders'], 'A UTC report time is compared against the GMT order date.' );
+
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-14 18:00', '2098-01-14 18:00' );
+		$check( 1 === (int) $report['orders'], 'A local report end time is converted before the GMT comparison.' );
+		$report = ( new CampaignReportService() )->report( $campaignId, '2098-01-14 18:00', '2098-01-14 17:59:59' );
+		$check( 0 === (int) $report['orders'], 'An earlier local report end time excludes the GMT order.' );
+	} finally {
+		update_option( 'timezone_string', $siteTimezone );
+		update_option( 'gmt_offset', $siteOffset );
+	}
 } catch ( Throwable $error ) {
 	$failures[] = $error->getMessage();
 } finally {

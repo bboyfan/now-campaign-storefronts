@@ -34,9 +34,12 @@ final class CampaignOrderQuery {
 			return;
 		}
 
+		$afterDate  = self::dateBoundary( $after, false );
+		$beforeDate = self::dateBoundary( $before, true );
+
 		$lastId = 0;
 		do {
-			$ids = self::ids( $campaignId, $statuses, $lastId, $after, $before );
+			$ids = self::ids( $campaignId, $statuses, $lastId, $afterDate, $beforeDate );
 			foreach ( $ids as $id ) {
 				$lastId = $id;
 				$order = wc_get_order( $id );
@@ -54,10 +57,12 @@ final class CampaignOrderQuery {
 	/**
 	 * Read the next batch of order IDs with keyset pagination.
 	 *
-	 * @param list<string> $statuses WooCommerce status slugs without the wc- prefix.
+	 * @param list<string> $statuses Status slugs without the wc- prefix.
+	 * @param string|null  $afterDate Normalized GMT lower boundary.
+	 * @param string|null  $beforeDate Normalized GMT upper boundary.
 	 * @return list<int>
 	 */
-	private static function ids( int $campaignId, array $statuses, int $lastId, ?string $after, ?string $before ): array {
+	private static function ids( int $campaignId, array $statuses, int $lastId, ?string $afterDate, ?string $beforeDate ): array {
 		global $wpdb;
 		$hpos = class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' )
 			&& \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
@@ -92,8 +97,6 @@ final class CampaignOrderQuery {
 		}
 		$args[] = 'shop_order';
 
-		$afterDate  = self::dateBoundary( $after, false );
-		$beforeDate = self::dateBoundary( $before, true );
 		if ( null !== $afterDate ) {
 			$where[] = "o.{$dateColumn} >= %s";
 			$args[]  = $afterDate;
@@ -115,6 +118,13 @@ final class CampaignOrderQuery {
 		return array_map( 'intval', is_array( $ids ) ? $ids : [] );
 	}
 
+	/**
+	 * Convert a report boundary to the GMT value stored in order date columns.
+	 *
+	 * Date-only values cover the inclusive local day. Naive datetimes are site
+	 * local time. Explicit offsets and Z are normalized as-is; anything else is
+	 * ignored instead of being compared against a GMT column.
+	 */
 	private static function dateBoundary( ?string $value, bool $end ): ?string {
 		$value = trim( (string) $value );
 		if ( '' === $value ) {
@@ -123,10 +133,21 @@ final class CampaignOrderQuery {
 		if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $value ) ) {
 			return get_gmt_from_date( $value . ( $end ? ' 23:59:59' : ' 00:00:00' ) );
 		}
+		if ( preg_match( '/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})$/i', $value ) ) {
+			try {
+				$date = new \DateTimeImmutable( $value );
+			} catch ( \Exception ) {
+				return null;
+			}
+			return $date->setTimezone( new \DateTimeZone( 'UTC' ) )->format( 'Y-m-d H:i:s' );
+		}
 		$value = str_replace( 'T', ' ', $value );
 		if ( preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $value ) ) {
 			$value .= ':00';
 		}
-		return $value;
+		if ( preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $value ) ) {
+			return get_gmt_from_date( $value );
+		}
+		return null;
 	}
 }

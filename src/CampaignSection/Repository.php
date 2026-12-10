@@ -33,6 +33,67 @@ final class Repository {
 		return array_map( fn( array $row ): CampaignSection => $this->hydrate( $row ), $rows ?: [] );
 	}
 
+	/**
+	 * Resolve requested section IDs to the section allowed to display them.
+	 *
+	 * Explicit sections must be active and belong to the Campaign. Unassigned
+	 * (0) or missing sections use the first active section; when every section
+	 * is paused nothing is eligible. A Campaign without sections keeps the
+	 * synthetic section 0 so legacy products still render.
+	 *
+	 * @param list<int>                  $sectionIds Requested section IDs; 0 means unassigned.
+	 * @param list<CampaignSection>|null $sections   Preloaded Campaign sections, including paused ones, in display order.
+	 * @return array<int, int> Requested ID => eligible section ID. Absent keys are ineligible.
+	 */
+	public function eligibleSections( int $campaignId, array $sectionIds, ?array $sections = null ): array {
+		$sections ??= $this->forCampaign( $campaignId );
+
+		$byId = [];
+		$firstActive = null;
+		foreach ( $sections as $section ) {
+			$byId[ $section->id ] = $section;
+			if ( null === $firstActive && $section->isActive() ) {
+				$firstActive = $section->id;
+			}
+		}
+		$fallback = null !== $firstActive ? $firstActive : ( $byId ? null : 0 );
+
+		$requested = [];
+		foreach ( $sectionIds as $sectionId ) {
+			$requested[ (int) $sectionId ] = true;
+		}
+
+		$unknown = [];
+		foreach ( array_keys( $requested ) as $sectionId ) {
+			if ( $sectionId > 0 && ! isset( $byId[ $sectionId ] ) ) {
+				$unknown[] = $sectionId;
+			}
+		}
+		$existing = $unknown ? $this->existingIds( $unknown ) : [];
+
+		$eligible = [];
+		foreach ( array_keys( $requested ) as $sectionId ) {
+			if ( $sectionId > 0 ) {
+				$section = $byId[ $sectionId ] ?? null;
+				if ( null !== $section ) {
+					if ( $section->isAvailableForCampaign( $campaignId ) ) {
+						$eligible[ $sectionId ] = $section->id;
+					}
+					continue;
+				}
+				if ( isset( $existing[ $sectionId ] ) ) {
+					// The section exists but is not available in this Campaign.
+					continue;
+				}
+			}
+			if ( null !== $fallback ) {
+				$eligible[ $sectionId ] = $fallback;
+			}
+		}
+
+		return $eligible;
+	}
+
 	public function saveForCampaign( int $campaignId, array $rows ): array {
 		global $wpdb;
 		$table = Table::name();
@@ -180,6 +241,19 @@ final class Repository {
 		if ( false === $result ) {
 			throw new \RuntimeException( 'Unable to remove Campaign sections.' );
 		}
+	}
+
+	/**
+	 * @param list<int> $ids Section IDs.
+	 * @return array<int, true> Existing section IDs keyed by ID.
+	 */
+	private function existingIds( array $ids ): array {
+		global $wpdb;
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		$sql = 'SELECT id FROM %i WHERE id IN (' . $placeholders . ')';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- $sql is prepared once below; only generated %d placeholders are interpolated.
+		$rows = $wpdb->get_col( $wpdb->prepare( $sql, Table::name(), ...$ids ) );
+		return array_fill_keys( array_map( 'intval', $rows ?: [] ), true );
 	}
 
 	private function hydrate( array $row ): CampaignSection {
