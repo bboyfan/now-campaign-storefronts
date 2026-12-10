@@ -99,15 +99,15 @@ final class CampaignSectionRenderer {
 			<?php if ( $rows ) : ?>
 				<?php if ( CampaignSection::LAYOUT_QUICK_ORDER === $layout ) : ?>
 					<div class="nowcastf-purchase-list">
-						<?php foreach ( $rows as $row ) : $this->renderQuickOrderRow( $campaignId, $row ); endforeach; ?>
+						<?php foreach ( $rows as $row ) : $this->renderQuickOrderRow( $campaignId, $row, $section ); endforeach; ?>
 					</div>
 				<?php elseif ( CampaignSection::LAYOUT_EDITORIAL === $layout ) : ?>
 					<div class="nowcastf-editorial-list">
-						<?php foreach ( $rows as $row ) : $this->renderEditorialItem( $campaignId, $row ); endforeach; ?>
+						<?php foreach ( $rows as $row ) : $this->renderEditorialItem( $campaignId, $row, $section ); endforeach; ?>
 					</div>
 				<?php else : ?>
 					<div class="nowcastf-compact-grid">
-						<?php foreach ( $rows as $row ) : $this->renderCompactItem( $campaignId, $row ); endforeach; ?>
+						<?php foreach ( $rows as $row ) : $this->renderCompactItem( $campaignId, $row, $section ); endforeach; ?>
 					</div>
 				<?php endif; ?>
 			<?php endif; ?>
@@ -115,8 +115,8 @@ final class CampaignSectionRenderer {
 		<?php
 	}
 
-	private function renderQuickOrderRow( int $campaignId, CampaignProduct $row ): void {
-		$context = $this->productContext( $row );
+	private function renderQuickOrderRow( int $campaignId, CampaignProduct $row, CampaignSection $section ): void {
+		$context = $this->productContext( $row, $section );
 		if ( null === $context ) {
 			return;
 		}
@@ -155,8 +155,8 @@ final class CampaignSectionRenderer {
 		<?php
 	}
 
-	private function renderEditorialItem( int $campaignId, CampaignProduct $row ): void {
-		$context = $this->productContext( $row );
+	private function renderEditorialItem( int $campaignId, CampaignProduct $row, CampaignSection $section ): void {
+		$context = $this->productContext( $row, $section );
 		if ( null === $context ) {
 			return;
 		}
@@ -177,8 +177,8 @@ final class CampaignSectionRenderer {
 		<?php
 	}
 
-	private function renderCompactItem( int $campaignId, CampaignProduct $row ): void {
-		$context = $this->productContext( $row );
+	private function renderCompactItem( int $campaignId, CampaignProduct $row, CampaignSection $section ): void {
+		$context = $this->productContext( $row, $section );
 		if ( null === $context ) {
 			return;
 		}
@@ -227,8 +227,8 @@ final class CampaignSectionRenderer {
 		<?php
 	}
 
-	private function productContext( CampaignProduct $row ): ?array {
-		return $this->presentation->resolve( $row );
+	private function productContext( CampaignProduct $row, CampaignSection $section ): ?array {
+		return $this->presentation->resolve( $row, $section );
 	}
 
 	private function attachmentImage( int $imageId, string $size, string $class ): string {

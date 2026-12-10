@@ -2,6 +2,7 @@
 
 namespace Bboyfan\NowCampaignStorefronts\CampaignProduct;
 
+use Bboyfan\NowCampaignStorefronts\CampaignSection\CampaignSection;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 
@@ -41,12 +42,14 @@ final class CampaignProductPresentationResolver {
 	 *     stock_note: string,
 	 * }|null
 	 */
-	public function resolve( CampaignProduct $row ): ?array {
+	public function resolve( CampaignProduct $row, ?CampaignSection $section = null ): ?array {
 		if ( ! $row->isActive() ) {
 			return null;
 		}
 		if ( $row->sectionId > 0 ) {
-			$section = $this->sections->find( $row->sectionId );
+			if ( null === $section || $section->id !== $row->sectionId ) {
+				$section = $this->sections->find( $row->sectionId );
+			}
 			if ( $section && ! $section->isAvailableForCampaign( $row->campaignId ) ) {
 				return null;
 			}
