@@ -81,7 +81,7 @@ final class Plugin {
 		$products = new ProductAdapter();
 		$campaignProductService = new CampaignProductService( $campaignProducts, $products, $campaigns );
 		$campaignSectionService = new CampaignSectionService( $campaignSections, $campaigns );
-		$stock = new Stock( $campaignProducts );
+		$stock = new Stock( $campaignProducts, $campaigns );
 		$priceResolver = new CampaignPriceResolver( $campaigns, $campaignProducts, $campaignSections );
 		$bulkPricing = new CampaignBulkPricing();
 		$cart = new CartService( $priceResolver, $campaignProducts, $products, $campaigns, $stock );
@@ -105,7 +105,7 @@ final class Plugin {
 		$storefrontAssets = new StorefrontAssets();
 		$storefrontAssets->register();
 		$miniCart = new MiniCart( $cart, $storefrontAssets );
-		$presentationResolver = new CampaignProductPresentationResolver( $products, $stock );
+		$presentationResolver = new CampaignProductPresentationResolver( $products, $stock, $campaignSections );
 		$sectionRenderer = new CampaignSectionRenderer( $campaignSections, $campaignProducts, $products, $presentationResolver );
 		$bulkPricingNotice = new BulkPricingNotice( $bulkPricing );
 		( new Shortcodes( $campaigns, $sectionRenderer, $bulkPricingNotice, $miniCart, $storefrontAssets ) )->register();
@@ -123,8 +123,8 @@ final class Plugin {
 
 		// Bricks theme is a theme: by init its constants are defined. The
 		// integration self-gates on BRICKS_VERSION.
-		add_action( 'init', static function() use ( $campaignProducts, $presentationResolver ): void {
-			( new BricksIntegration( $campaignProducts, $presentationResolver ) )->register();
+		add_action( 'init', static function() use ( $campaignProducts, $campaignSections, $presentationResolver ): void {
+			( new BricksIntegration( $campaignProducts, $campaignSections, $presentationResolver ) )->register();
 		} );
 
 		if ( is_admin() ) {

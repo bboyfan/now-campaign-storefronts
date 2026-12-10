@@ -5,6 +5,7 @@ namespace Bboyfan\NowCampaignStorefronts\Integration\Bricks\Query;
 use Bboyfan\NowCampaignStorefronts\Campaign\CampaignContext;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
+use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -22,6 +23,7 @@ final class CampaignProductsQuery {
 
 	public function __construct(
 		private CampaignProductRepository $repository,
+		private CampaignSectionRepository $sections,
 	) {}
 
 	public function register(): void {
@@ -47,7 +49,23 @@ final class CampaignProductsQuery {
 		if ( $campaignId <= 0 ) {
 			return [];
 		}
-		return $this->repository->forCampaign( $campaignId, true );
+		$products = $this->repository->forCampaign( $campaignId, true );
+		$sectionCache = [];
+		return array_values(
+			array_filter(
+				$products,
+				function ( CampaignProduct $product ) use ( $campaignId, &$sectionCache ): bool {
+					if ( $product->sectionId <= 0 ) {
+						return true;
+					}
+					if ( ! array_key_exists( $product->sectionId, $sectionCache ) ) {
+						$sectionCache[ $product->sectionId ] = $this->sections->find( $product->sectionId );
+					}
+					$section = $sectionCache[ $product->sectionId ];
+					return null === $section || $section->isAvailableForCampaign( $campaignId );
+				}
+			)
+		);
 	}
 
 	/**

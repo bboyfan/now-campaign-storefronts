@@ -37,4 +37,8 @@ final class CampaignSection {
 	public function isActive(): bool {
 		return 'active' === $this->status;
 	}
+
+	public function isAvailableForCampaign( int $campaignId ): bool {
+		return $this->campaignId === $campaignId && $this->isActive();
+	}
 }

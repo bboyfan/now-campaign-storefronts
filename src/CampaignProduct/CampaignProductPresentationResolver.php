@@ -2,6 +2,7 @@
 
 namespace Bboyfan\NowCampaignStorefronts\CampaignProduct;
 
+use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -19,6 +20,7 @@ final class CampaignProductPresentationResolver {
 	public function __construct(
 		private ProductAdapter $products,
 		private Stock $stock,
+		private CampaignSectionRepository $sections,
 	) {}
 
 	/**
@@ -40,6 +42,15 @@ final class CampaignProductPresentationResolver {
 	 * }|null
 	 */
 	public function resolve( CampaignProduct $row ): ?array {
+		if ( ! $row->isActive() ) {
+			return null;
+		}
+		if ( $row->sectionId > 0 ) {
+			$section = $this->sections->find( $row->sectionId );
+			if ( $section && ! $section->isAvailableForCampaign( $row->campaignId ) ) {
+				return null;
+			}
+		}
 		$product = $this->products->get( $row->saleableId() );
 		if ( ! $product instanceof \WC_Product ) {
 			return null;

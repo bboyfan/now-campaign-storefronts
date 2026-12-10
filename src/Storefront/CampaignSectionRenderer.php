@@ -29,29 +29,43 @@ final class CampaignSectionRenderer {
 			return '<div class="woocommerce-info">' . esc_html__( 'No campaign products are available yet.', 'now-campaign-storefronts' ) . '</div>';
 		}
 		if ( ! $sections ) {
+			if ( $allSections ) {
+				return '<div class="woocommerce-info">' . esc_html__( 'No campaign products are available yet.', 'now-campaign-storefronts' ) . '</div>';
+			}
 			$sections = [ new CampaignSection( 0, $campaignId, '', '', 0, CampaignSection::LAYOUT_QUICK_ORDER, 'active', 0 ) ];
 		}
 
-		$bySection = [];
-		$knownSectionIds = [];
-		$pausedSectionIds = [];
+		$sectionsById = [];
 		foreach ( $allSections as $section ) {
-			if ( ! $section->isActive() ) {
-				$pausedSectionIds[ $section->id ] = true;
-			}
+			$sectionsById[ $section->id ] = $section;
 		}
 		foreach ( $sections as $section ) {
-			$knownSectionIds[ $section->id ] = true;
+			$sectionsById[ $section->id ] = $section;
+		}
+
+		$bySection = [];
+		foreach ( $sections as $section ) {
 			$bySection[ $section->id ] = [];
 		}
 		$firstSectionId = $sections[0]->id;
+		$unknownSections = [];
 		foreach ( $products as $product ) {
-			if ( isset( $knownSectionIds[ $product->sectionId ] ) ) {
-				$bySection[ $product->sectionId ][] = $product;
-				continue;
-			}
-			if ( isset( $pausedSectionIds[ $product->sectionId ] ) ) {
-				continue;
+			if ( $product->sectionId > 0 ) {
+				$section = $sectionsById[ $product->sectionId ] ?? null;
+				if ( $section ) {
+					if ( $section->isAvailableForCampaign( $campaignId ) ) {
+						$bySection[ $section->id ][] = $product;
+					}
+					continue;
+				}
+
+				if ( ! array_key_exists( $product->sectionId, $unknownSections ) ) {
+					$unknownSections[ $product->sectionId ] = $this->sections->find( $product->sectionId );
+				}
+				if ( null !== $unknownSections[ $product->sectionId ] ) {
+					// The section exists but belongs to another Campaign.
+					continue;
+				}
 			}
 			// Legacy campaigns can contain products whose section was removed.
 			// Keep them visible in the first active section instead of hiding them.
