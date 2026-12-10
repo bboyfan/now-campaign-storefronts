@@ -123,8 +123,8 @@ final class Plugin {
 
 		// Bricks theme is a theme: by init its constants are defined. The
 		// integration self-gates on BRICKS_VERSION.
-		add_action( 'init', static function() use ( $campaignProducts, $campaignSections, $presentationResolver ): void {
-			( new BricksIntegration( $campaignProducts, $campaignSections, $presentationResolver ) )->register();
+		add_action( 'init', static function() use ( $campaignProducts, $campaignSections, $campaigns, $presentationResolver ): void {
+			( new BricksIntegration( $campaignProducts, $campaignSections, $campaigns, $presentationResolver ) )->register();
 		} );
 
 		if ( is_admin() ) {

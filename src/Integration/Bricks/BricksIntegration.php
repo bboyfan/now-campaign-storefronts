@@ -3,6 +3,7 @@
 namespace Bboyfan\NowCampaignStorefronts\Integration\Bricks;
 
 use Bboyfan\NowCampaignStorefronts\Campaign\CampaignContext;
+use Bboyfan\NowCampaignStorefronts\Campaign\CampaignRepository;
 use Bboyfan\NowCampaignStorefronts\Campaign\PostType;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProductPresentationResolver;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
@@ -30,6 +31,7 @@ final class BricksIntegration {
 	public function __construct(
 		private CampaignProductRepository $campaignProducts,
 		private CampaignSectionRepository $sections,
+		private CampaignRepository $campaigns,
 		private CampaignProductPresentationResolver $presentation,
 	) {}
 
@@ -41,7 +43,7 @@ final class BricksIntegration {
 		add_filter( 'bricks/active_templates', [ $this, 'captureOwnership' ], 10, 3 );
 		add_filter( CampaignRenderer::FILTER_PRESENTATION_OWNER, [ $this, 'presentationOwner' ], 10, 2 );
 
-		( new CampaignProductsQuery( $this->campaignProducts, $this->sections ) )->register();
+		( new CampaignProductsQuery( $this->campaignProducts, $this->sections, $this->campaigns ) )->register();
 		( new CampaignDynamicData( $this->presentation ) )->register();
 		( new CampaignCondition() )->register();
 	}

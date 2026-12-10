@@ -3,6 +3,7 @@
 namespace Bboyfan\NowCampaignStorefronts\Integration\Bricks\Query;
 
 use Bboyfan\NowCampaignStorefronts\Campaign\CampaignContext;
+use Bboyfan\NowCampaignStorefronts\Campaign\CampaignRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
@@ -24,6 +25,7 @@ final class CampaignProductsQuery {
 	public function __construct(
 		private CampaignProductRepository $repository,
 		private CampaignSectionRepository $sections,
+		private CampaignRepository $campaigns,
 	) {}
 
 	public function register(): void {
@@ -46,7 +48,7 @@ final class CampaignProductsQuery {
 			return $results;
 		}
 		$campaignId = CampaignContext::resolveId( $this->currentPostId() );
-		if ( $campaignId <= 0 ) {
+		if ( $campaignId <= 0 || ! $this->campaigns->isActive( $campaignId ) ) {
 			return [];
 		}
 		$products = $this->repository->forCampaign( $campaignId, true );

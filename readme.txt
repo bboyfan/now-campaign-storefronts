@@ -176,6 +176,7 @@ No. External reports are designed around aggregate sales metrics and product per
 * Fixed orphaned campaign products disappearing instead of falling back to the first active section.
 * Fixed paused and cross-Campaign sections rendering or remaining purchasable.
 * Paused Campaigns now block existing cart and Store API checkout.
+* Bricks Campaign Products Query now follows Campaign lifecycle and section visibility.
 * Batched campaign order reads for stock and reports using a stable ID cursor instead of offset pagination.
 * Campaign report pending orders remain an all-time Campaign count; refunded orders include partial and quantity-only refunds.
 * Campaign report summary and product performance share one paid-order traversal.

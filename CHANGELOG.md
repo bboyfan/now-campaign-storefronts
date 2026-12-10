@@ -18,6 +18,7 @@ All notable changes to NOW Campaign Storefronts for WooCommerce are documented h
 - Orphaned campaign products now fall back to the first active section instead of disappearing.
 - Paused sections and sections from another Campaign no longer render or remain purchasable.
 - Paused Campaigns now block existing cart and Store API checkout.
+- Bricks Campaign Products Query follows Campaign lifecycle and section visibility.
 
 ### Changed
 
