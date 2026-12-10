@@ -2,6 +2,7 @@
 
 namespace Bboyfan\NowCampaignStorefronts\CampaignProduct;
 
+use Bboyfan\NowCampaignStorefronts\Campaign\CampaignRepository;
 use Bboyfan\NowCampaignStorefronts\Order\CampaignOrderQuery;
 use Bboyfan\NowCampaignStorefronts\Order\OrderAttribution;
 
@@ -25,9 +26,14 @@ final class Stock {
 
 	private bool $cartNoticeAdded = false;
 
+	private bool $campaignNoticeAdded = false;
+
 	private bool $storeApiCheckout = false;
 
-	public function __construct( private Repository $products ) {}
+	public function __construct(
+		private Repository $products,
+		private CampaignRepository $campaigns,
+	) {}
 
 	public function register(): void {
 		add_action( 'woocommerce_checkout_process', [ $this, 'validateClassicCheckout' ] );
@@ -124,6 +130,17 @@ final class Stock {
 		$valid = true;
 		foreach ( $quantities as $campaignProductId => $quantity ) {
 			$product = $this->products->find( $campaignProductId );
+			if ( $product && ! $this->campaigns->isActive( $product->campaignId ) ) {
+				$valid = false;
+				if ( ! $this->campaignNoticeAdded ) {
+					wc_add_notice(
+						__( 'A campaign in your cart is paused or no longer available. Please remove its items before checkout.', 'now-campaign-storefronts' ),
+						'error'
+					);
+					$this->campaignNoticeAdded = true;
+				}
+				continue;
+			}
 			if ( ! $product || $product->campaignLimit <= 0 ) {
 				continue;
 			}
@@ -192,6 +209,12 @@ final class Stock {
 		$this->storeApiCheckout = true;
 		if ( ! $this->acquireLocks( array_keys( $campaignIds ) ) ) {
 			$this->throwLimitError();
+		}
+		foreach ( array_keys( $campaignIds ) as $campaignId ) {
+			if ( ! $this->campaigns->isActive( $campaignId ) ) {
+				$this->releaseLocks();
+				$this->throwCampaignUnavailableError();
+			}
 		}
 		$this->clear_cache();
 
@@ -287,5 +310,16 @@ final class Stock {
 			);
 		}
 		throw new \RuntimeException( esc_html__( 'A campaign item has reached its campaign limit. Please reduce the quantity and try again.', 'now-campaign-storefronts' ) );
+	}
+
+	private function throwCampaignUnavailableError(): void {
+		if ( class_exists( '\Automattic\WooCommerce\StoreApi\Exceptions\RouteException' ) ) {
+			throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+				'nowcastf_campaign_unavailable',
+				esc_html__( 'A campaign in your cart is paused or no longer available. Please remove its items before checkout.', 'now-campaign-storefronts' ),
+				409
+			);
+		}
+		throw new \RuntimeException( esc_html__( 'A campaign in your cart is paused or no longer available. Please remove its items before checkout.', 'now-campaign-storefronts' ) );
 	}
 }
