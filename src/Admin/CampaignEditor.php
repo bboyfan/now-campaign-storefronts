@@ -618,10 +618,11 @@ final class CampaignEditor {
 	 * @return string|null Raw unslashed JSON, or null when not submitted.
 	 */
 	private function optionalJsonField( string $name ): ?string {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- The save() handler verifies the editor nonce before calling this helper.
 		if ( ! isset( $_POST[ $name ] ) ) {
 			return null;
 		}
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON is validated and sanitized by the caller.
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.NonceVerification.Missing -- JSON is validated and sanitized by the caller; save() verifies the nonce.
 		$raw = wp_unslash( (string) $_POST[ $name ] );
 		return '' === trim( $raw ) ? null : $raw;
 	}
