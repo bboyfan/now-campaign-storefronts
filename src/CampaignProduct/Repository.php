@@ -62,9 +62,9 @@ final class Repository {
 		}
 		$table = Table::name();
 		$placeholders = implode( ',', array_fill( 0, count( $campaignIds ), '%d' ) );
-		$sql = "SELECT campaign_id, COUNT(*) AS total, SUM(CASE WHEN status = %s THEN 1 ELSE 0 END) AS active FROM {$table} WHERE campaign_id IN ({$placeholders}) GROUP BY campaign_id";
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...array_merge( [ 'active' ], $campaignIds ) ), ARRAY_A );
+		$sql = "SELECT campaign_id, COUNT(*) AS total, SUM(CASE WHEN status = %s THEN 1 ELSE 0 END) AS active FROM %i WHERE campaign_id IN ({$placeholders}) GROUP BY campaign_id";
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- $sql is prepared with the table name and bounded campaign IDs.
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...array_merge( [ 'active', $table ], $campaignIds ) ), ARRAY_A );
 		$counts = [];
 		foreach ( $rows ?: [] as $row ) {
 			$counts[ (int) $row['campaign_id'] ] = [

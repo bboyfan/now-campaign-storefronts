@@ -33,35 +33,39 @@ final class CampaignDetailedReportService {
 	private function productPerformance( int $campaignId ): array {
 		$paidStatuses = array_values( array_unique( array_merge( wc_get_is_paid_statuses(), [ 'refunded' ] ) ) );
 		$rows = [];
-		foreach ( CampaignOrderQuery::forCampaign( $campaignId, $paidStatuses ) as $order ) {
-			foreach ( $order->get_items( 'line_item' ) as $itemId => $item ) {
-				if ( absint( $item->get_meta( OrderAttribution::CAMPAIGN_ID, true ) ) !== $campaignId ) {
-					continue;
-				}
-				$campaignProductId = absint( $item->get_meta( OrderAttribution::CAMPAIGN_PRODUCT_ID, true ) );
-				$key = $campaignProductId > 0 ? 'campaign-product-' . $campaignProductId : 'order-item-' . $itemId;
-				if ( ! isset( $rows[ $key ] ) ) {
-					$rows[ $key ] = [
-						'campaign_product_id' => $campaignProductId,
-						'name'                => $this->displayName( $item ),
-						'units'               => 0,
-						'refunded_units'      => 0,
-						'net_units'           => 0,
-						'net_sales'           => 0.0,
-					];
-				}
+		CampaignOrderQuery::each(
+			$campaignId,
+			$paidStatuses,
+			function ( \WC_Order $order ) use ( &$rows, $campaignId ): void {
+				foreach ( $order->get_items( 'line_item' ) as $itemId => $item ) {
+					if ( absint( $item->get_meta( OrderAttribution::CAMPAIGN_ID, true ) ) !== $campaignId ) {
+						continue;
+					}
+					$campaignProductId = absint( $item->get_meta( OrderAttribution::CAMPAIGN_PRODUCT_ID, true ) );
+					$key = $campaignProductId > 0 ? 'campaign-product-' . $campaignProductId : 'order-item-' . $itemId;
+					if ( ! isset( $rows[ $key ] ) ) {
+						$rows[ $key ] = [
+							'campaign_product_id' => $campaignProductId,
+							'name'                => $this->displayName( $item ),
+							'units'               => 0,
+							'refunded_units'      => 0,
+							'net_units'           => 0,
+							'net_sales'           => 0.0,
+						];
+					}
 
-				$quantity = max( 0, (int) $item->get_quantity() );
-				$refundQty = abs( (int) $order->get_qty_refunded_for_item( $itemId ) );
-				$refund = abs( (float) $order->get_total_refunded_for_item( $itemId ) );
-				$lineNet = (float) $item->get_total();
+					$quantity = max( 0, (int) $item->get_quantity() );
+					$refundQty = abs( (int) $order->get_qty_refunded_for_item( $itemId ) );
+					$refund = abs( (float) $order->get_total_refunded_for_item( $itemId ) );
+					$lineNet = (float) $item->get_total();
 
-				$rows[ $key ]['units'] += $quantity;
-				$rows[ $key ]['refunded_units'] += $refundQty;
-				$rows[ $key ]['net_units'] += max( 0, $quantity - $refundQty );
-				$rows[ $key ]['net_sales'] += $lineNet - $refund;
+					$rows[ $key ]['units'] += $quantity;
+					$rows[ $key ]['refunded_units'] += $refundQty;
+					$rows[ $key ]['net_units'] += max( 0, $quantity - $refundQty );
+					$rows[ $key ]['net_sales'] += $lineNet - $refund;
+				}
 			}
-		}
+		);
 
 		$rows = array_values( $rows );
 		foreach ( $rows as &$row ) {

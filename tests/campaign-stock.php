@@ -6,6 +6,10 @@
  * wp eval-file wp-content/plugins/now-campaign-storefronts/tests/campaign-stock.php
  */
 
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI integration script.
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
 if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 	exit( 1 );
 }
@@ -87,8 +91,8 @@ try {
 	$stock = new Stock( $products );
 	$check( 5 === $stock->remaining( $campaignProduct ), 'A fresh campaign starts with the full limit.' );
 
-	$makeOrder = static function () use ( $campaignId, $campaignProduct, $product ): \WC_Order {
-		$order = wc_create_order( [ 'status' => 'pending' ] );
+	$makeOrder = static function ( string $status = 'completed' ) use ( $campaignId, $campaignProduct, $product ): \WC_Order {
+		$order = wc_create_order( [ 'status' => $status ] );
 		$item  = new \WC_Order_Item_Product();
 		$item->set_product_id( $product->get_id() );
 		$item->set_variation_id( 0 );
@@ -103,7 +107,7 @@ try {
 		$item->add_meta_data( '_woo_campaign_slug', get_post_field( 'post_name', $campaignId ) );
 		$order->add_item( $item );
 		$order->calculate_totals();
-		$order->set_status( 'completed' );
+		$order->set_status( $status );
 		$order->save();
 		( new OrderCampaignIndex() )->index( $order );
 		return $order;
@@ -117,6 +121,12 @@ try {
 	$report = ( new CampaignReportService() )->report( $campaignId );
 	$check( 1 === (int) $report['orders'], 'Report counts a paid campaign order.' );
 	$check( 2 === (int) $report['units'], 'Report counts campaign units.' );
+
+	$pendingOrder = $makeOrder( 'pending' );
+	$created['orders'][] = $pendingOrder->get_id();
+	$report = ( new CampaignReportService() )->report( $campaignId );
+	$check( 1 === (int) $report['pending_orders'], 'Report counts pending campaign orders in the same pass.' );
+	$pendingOrder->delete( true );
 
 	update_post_meta( $campaignId, Meta::ARCHIVED, 1 );
 	$check( ! $campaigns->isActive( $campaignId ), 'Paused Campaign stops campaign availability.' );
@@ -141,6 +151,12 @@ try {
 	$resolver = new \Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver( $campaigns, $products, $sections );
 	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A paused section is not purchasable.' );
 	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'active' ], [ 'id' => $sectionId ], [ '%s' ], [ '%d' ] );
+
+	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => 999999 ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false !== strpos( $rendered, $product->get_name() ), 'An orphaned section still renders in the first active section.' );
+	$check( null !== $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'An orphaned section remains purchasable.' );
+	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => $sectionId ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
 
 	update_post_meta( $campaignId, Meta::START_AT, time() + 100 );
 	update_post_meta( $campaignId, Meta::END_AT, time() + 50 );

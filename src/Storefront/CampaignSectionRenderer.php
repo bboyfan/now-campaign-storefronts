@@ -23,8 +23,9 @@ final class CampaignSectionRenderer {
 
 	public function render( int $campaignId ): string {
 		$products = $this->campaignProducts->forCampaign( $campaignId, true );
-		$sections = $this->sections->forCampaign( $campaignId, true );
-		if ( ! $products && ! $sections ) {
+		$allSections = $this->sections->forCampaign( $campaignId );
+		$sections = array_values( array_filter( $allSections, static fn( CampaignSection $section ): bool => $section->isActive() ) );
+		if ( ! $products && ! $allSections ) {
 			return '<div class="woocommerce-info">' . esc_html__( 'No campaign products are available yet.', 'now-campaign-storefronts' ) . '</div>';
 		}
 		if ( ! $sections ) {
@@ -33,15 +34,28 @@ final class CampaignSectionRenderer {
 
 		$bySection = [];
 		$knownSectionIds = [];
+		$pausedSectionIds = [];
+		foreach ( $allSections as $section ) {
+			if ( ! $section->isActive() ) {
+				$pausedSectionIds[ $section->id ] = true;
+			}
+		}
 		foreach ( $sections as $section ) {
 			$knownSectionIds[ $section->id ] = true;
 			$bySection[ $section->id ] = [];
 		}
+		$firstSectionId = $sections[0]->id;
 		foreach ( $products as $product ) {
-			if ( ! isset( $knownSectionIds[ $product->sectionId ] ) ) {
+			if ( isset( $knownSectionIds[ $product->sectionId ] ) ) {
+				$bySection[ $product->sectionId ][] = $product;
 				continue;
 			}
-			$bySection[ $product->sectionId ][] = $product;
+			if ( isset( $pausedSectionIds[ $product->sectionId ] ) ) {
+				continue;
+			}
+			// Legacy campaigns can contain products whose section was removed.
+			// Keep them visible in the first active section instead of hiding them.
+			$bySection[ $firstSectionId ][] = $product;
 		}
 
 		ob_start();

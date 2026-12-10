@@ -14,26 +14,46 @@ if ( ! defined( 'ABSPATH' ) ) {
  * silently returning unfiltered orders on stores that still use post tables.
  */
 final class CampaignOrderQuery {
+	private const BATCH_SIZE = 100;
+
+	/**
+	 * Walk matching Campaign orders in bounded batches.
+	 *
+	 * @param list<string> $statuses WooCommerce status slugs without the wc- prefix.
+	 * @param callable     $callback Receives each WC_Order.
+	 */
+	public static function each( int $campaignId, array $statuses, callable $callback, ?string $after = null, ?string $before = null ): void {
+		if ( $campaignId <= 0 || ! function_exists( 'wc_get_orders' ) ) {
+			return;
+		}
+		$statuses = array_values( array_unique( array_filter( array_map( 'sanitize_key', $statuses ) ) ) );
+		if ( ! $statuses ) {
+			return;
+		}
+
+		$page = 1;
+		do {
+			$orders = self::page( $campaignId, $statuses, $page, $after, $before );
+			foreach ( $orders as $order ) {
+				$callback( $order );
+			}
+			$page++;
+		} while ( count( $orders ) === self::BATCH_SIZE );
+	}
+
 	/**
 	 * @param list<string> $statuses WooCommerce status slugs without the wc- prefix.
 	 * @return list<\WC_Order>
 	 */
-	public static function forCampaign( int $campaignId, array $statuses, ?string $after = null, ?string $before = null ): array {
-		if ( $campaignId <= 0 || ! function_exists( 'wc_get_orders' ) ) {
-			return [];
-		}
-		$statuses = array_values( array_unique( array_filter( array_map( 'sanitize_key', $statuses ) ) ) );
-		if ( ! $statuses ) {
-			return [];
-		}
-
+	private static function page( int $campaignId, array $statuses, int $page, ?string $after, ?string $before ): array {
 		$hpos = class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' )
 			&& \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
 
 		if ( $hpos ) {
 			$args = [
 				'status'     => $statuses,
-				'limit'      => -1,
+				'limit'      => self::BATCH_SIZE,
+				'page'       => $page,
 				'return'     => 'objects',
 				'orderby'    => 'ID',
 				'order'      => 'ASC',
@@ -50,20 +70,22 @@ final class CampaignOrderQuery {
 		$args = [
 			'post_type'      => 'shop_order',
 			'post_status'    => $postStatuses,
-			'posts_per_page' => -1,
+			'posts_per_page' => self::BATCH_SIZE,
+			'paged'          => $page,
 			'fields'         => 'ids',
 			'orderby'        => 'ID',
 			'order'          => 'ASC',
 			'meta_query'     => self::metaQuery( $campaignId ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
 		];
 		if ( $after || $before ) {
-			$args['date_query'] = [
-				[
-					'after'     => $after ?: '',
-					'before'    => $before ?: '',
-					'inclusive' => true,
-				],
-			];
+			$dateQuery = [ 'inclusive' => true ];
+			if ( $after ) {
+				$dateQuery['after'] = $after;
+			}
+			if ( $before ) {
+				$dateQuery['before'] = $before;
+			}
+			$args['date_query'] = [ $dateQuery ];
 		}
 
 		$ids = get_posts( $args );

@@ -15,11 +15,15 @@ All notable changes to NOW Campaign Storefronts for WooCommerce are documented h
 - Campaign order lookup now works on both legacy WooCommerce order storage and HPOS; legacy stores no longer ignore campaign meta queries.
 - Campaign Editor now renders sections and saves optional JSON fields correctly.
 - Campaign stock releases quota for cancelled orders and partial refunds.
+- Orphaned campaign products now fall back to the first active section instead of disappearing.
+- Classic Campaign settings now use the same pause wording and schedule validation as the Campaign Editor.
 
 ### Changed
 
+- Campaign order reads for stock and reports are batched instead of loading every order into memory.
 - Campaign list product counts are batched instead of queried per row.
 - Campaign report summaries are memoized per request to avoid duplicate admin scans.
+- The admin report summary now includes cancelled and refunded order counts.
 
 ## 1.4.6 — 2026-08-24
 

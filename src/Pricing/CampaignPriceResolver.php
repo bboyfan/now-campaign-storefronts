@@ -12,6 +12,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class CampaignPriceResolver {
+	/** @var array<int, \Bboyfan\NowCampaignStorefronts\CampaignSection\CampaignSection|null> */
+	private array $sectionCache = [];
+
 	public function __construct(
 		private CampaignRepository $campaigns,
 		private Repository $campaignProducts,
@@ -30,8 +33,14 @@ final class CampaignPriceResolver {
 			return null;
 		}
 		if ( $item->sectionId > 0 ) {
-			$section = $this->sections->find( $item->sectionId );
-			if ( ! $section || ! $section->isActive() ) {
+			if ( ! array_key_exists( $item->sectionId, $this->sectionCache ) ) {
+				$this->sectionCache[ $item->sectionId ] = $this->sections->find( $item->sectionId );
+			}
+			$section = $this->sectionCache[ $item->sectionId ];
+			if ( $section && (int) $section->campaignId !== $item->campaignId ) {
+				return null;
+			}
+			if ( $section && ! $section->isActive() ) {
 				return null;
 			}
 		}

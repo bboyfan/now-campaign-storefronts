@@ -172,6 +172,10 @@ No. External reports are designed around aggregate sales metrics and product per
 * Added cancelled and refunded order counts to campaign reports.
 * Fixed Campaign order lookup on legacy WooCommerce order storage by avoiding unsupported order meta queries.
 * Fixed Campaign Editor section rendering and optional JSON saves.
+* Fixed orphaned campaign products disappearing instead of falling back to the first active section.
+* Aligned classic Campaign settings with the Campaign Editor pause wording and schedule validation.
+* Batched campaign order reads for stock and reports instead of loading every order into memory.
+* Added cancelled and refunded order counts to the admin report summary.
 * Reduced repeated campaign product list queries and report scans.
 * Added local WP-CLI integration coverage for stock, pause, section and report behavior.
 

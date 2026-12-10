@@ -53,6 +53,8 @@ final class CampaignReportAdmin {
 				'summary'    => [
 					'campaignSubtotal' => wp_kses_post( wc_price( (float) ( $summary['campaign_subtotal'] ?? 0 ) ) ),
 					'pendingOrders'    => (int) ( $summary['pending_orders'] ?? 0 ),
+					'cancelledOrders'  => (int) ( $summary['cancelled_orders'] ?? 0 ),
+					'refundedOrders'   => (int) ( $summary['refunded_orders'] ?? 0 ),
 					'refundedUnits'    => (int) ( $summary['refunded_units'] ?? 0 ),
 					'averageOrder'     => wp_kses_post( wc_price( $averageOrder ) ),
 				],

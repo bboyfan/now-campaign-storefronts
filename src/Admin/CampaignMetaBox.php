@@ -60,8 +60,8 @@ final class CampaignMetaBox {
 		<label class="nowcastf-archive-toggle">
 			<input type="checkbox" name="nowcastf_archived" value="1" <?php checked( $archived ); ?>>
 			<span>
-				<strong><?php esc_html_e( 'Archive campaign', 'now-campaign-storefronts' ); ?></strong>
-				<small><?php esc_html_e( 'Archived campaigns cannot be purchased from.', 'now-campaign-storefronts' ); ?></small>
+				<strong><?php esc_html_e( 'Pause campaign sales', 'now-campaign-storefronts' ); ?></strong>
+				<small><?php esc_html_e( 'Paused campaigns immediately stop campaign checkout while preserving historical order attribution.', 'now-campaign-storefronts' ); ?></small>
 			</span>
 		</label>
 
@@ -115,8 +115,17 @@ final class CampaignMetaBox {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
-		update_post_meta( $postId, Meta::START_AT, $this->parseDate( sanitize_text_field( wp_unslash( $_POST['nowcastf_start_at'] ?? '' ) ) ) );
-		update_post_meta( $postId, Meta::END_AT, $this->parseDate( sanitize_text_field( wp_unslash( $_POST['nowcastf_end_at'] ?? '' ) ) ) );
+		$start = $this->parseDate( sanitize_text_field( wp_unslash( $_POST['nowcastf_start_at'] ?? '' ) ) );
+		$end = $this->parseDate( sanitize_text_field( wp_unslash( $_POST['nowcastf_end_at'] ?? '' ) ) );
+		if ( $start > 0 && $end > 0 && $start > $end ) {
+			wp_die(
+				esc_html__( 'The campaign end time must be after the start time.', 'now-campaign-storefronts' ),
+				esc_html__( 'Invalid campaign schedule', 'now-campaign-storefronts' ),
+				[ 'response' => 400, 'back_link' => true ]
+			);
+		}
+		update_post_meta( $postId, Meta::START_AT, $start );
+		update_post_meta( $postId, Meta::END_AT, $end );
 		update_post_meta( $postId, Meta::ARCHIVED, isset( $_POST['nowcastf_archived'] ) ? 1 : 0 );
 		do_action( 'nowcastf_updated', $postId );
 	}
@@ -135,7 +144,9 @@ final class CampaignMetaBox {
 			'active'    => __( 'Active', 'now-campaign-storefronts' ),
 			'scheduled' => __( 'Scheduled', 'now-campaign-storefronts' ),
 			'expired'   => __( 'Ended', 'now-campaign-storefronts' ),
-			'archived'  => __( 'Archived', 'now-campaign-storefronts' ),
+			'paused'    => __( 'Paused', 'now-campaign-storefronts' ),
+			'invalid'   => __( 'Invalid schedule', 'now-campaign-storefronts' ),
+			'archived'  => __( 'Paused', 'now-campaign-storefronts' ),
 			'draft'     => __( 'Draft', 'now-campaign-storefronts' ),
 			'pending'   => __( 'Pending review', 'now-campaign-storefronts' ),
 			'private'   => __( 'Private', 'now-campaign-storefronts' ),
@@ -148,7 +159,9 @@ final class CampaignMetaBox {
 			'active'    => __( 'Customers can purchase campaign products now.', 'now-campaign-storefronts' ),
 			'scheduled' => __( 'The campaign will open at the scheduled start time.', 'now-campaign-storefronts' ),
 			'expired'   => __( 'The campaign end time has passed.', 'now-campaign-storefronts' ),
-			'archived'  => __( 'Purchasing is disabled until the campaign is restored.', 'now-campaign-storefronts' ),
+			'paused'    => __( 'Purchasing is disabled until the campaign is resumed.', 'now-campaign-storefronts' ),
+			'invalid'   => __( 'The campaign end time must be after its start time.', 'now-campaign-storefronts' ),
+			'archived'  => __( 'Purchasing is disabled until the campaign is resumed.', 'now-campaign-storefronts' ),
 			'draft'     => __( 'Publish when the campaign is ready to go live.', 'now-campaign-storefronts' ),
 		];
 		return $labels[ $status ] ?? __( 'Campaign availability follows its publish status and schedule.', 'now-campaign-storefronts' );

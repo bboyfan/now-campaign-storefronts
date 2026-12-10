@@ -55,23 +55,26 @@ final class Stock {
 			return [];
 		}
 
-		$orders = CampaignOrderQuery::forCampaign( $campaignId, $this->countedStatuses() );
 		$sold = [];
-		foreach ( $orders as $order ) {
-			if ( ! $order instanceof \WC_Order || ( $excludeOrderId > 0 && $order->get_id() === $excludeOrderId ) ) {
-				continue;
-			}
-			foreach ( $order->get_items( 'line_item' ) as $itemId => $item ) {
-				$campaignProductId = absint( $item->get_meta( OrderAttribution::CAMPAIGN_PRODUCT_ID, true ) );
-				if ( $campaignProductId <= 0 ) {
-					continue;
+		CampaignOrderQuery::each(
+			$campaignId,
+			$this->countedStatuses(),
+			static function ( \WC_Order $order ) use ( &$sold, $excludeOrderId ): void {
+				if ( $excludeOrderId > 0 && $order->get_id() === $excludeOrderId ) {
+					return;
 				}
-				$quantity = max( 0, (int) $item->get_quantity() );
-				$refunded = abs( (int) $order->get_qty_refunded_for_item( $itemId ) );
-				$net = max( 0, $quantity - $refunded );
-				$sold[ $campaignProductId ] = ( $sold[ $campaignProductId ] ?? 0 ) + $net;
+				foreach ( $order->get_items( 'line_item' ) as $itemId => $item ) {
+					$campaignProductId = absint( $item->get_meta( OrderAttribution::CAMPAIGN_PRODUCT_ID, true ) );
+					if ( $campaignProductId <= 0 ) {
+						continue;
+					}
+					$quantity = max( 0, (int) $item->get_quantity() );
+					$refunded = abs( (int) $order->get_qty_refunded_for_item( $itemId ) );
+					$net = max( 0, $quantity - $refunded );
+					$sold[ $campaignProductId ] = ( $sold[ $campaignProductId ] ?? 0 ) + $net;
+				}
 			}
-		}
+		);
 
 		$this->soldCache[ $cacheKey ] = $sold;
 		return $sold;
@@ -87,6 +90,19 @@ final class Stock {
 		}
 		$sold = $this->soldByCampaign( $product->campaignId, $excludeOrderId );
 		return max( 0, $product->campaignLimit - (int) ( $sold[ $product->id ] ?? 0 ) );
+	}
+
+	public function quantityInCart( int $campaignProductId ): int {
+		if ( $campaignProductId <= 0 || ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return 0;
+		}
+		$quantity = 0;
+		foreach ( WC()->cart->get_cart() as $item ) {
+			if ( absint( $item[ OrderAttribution::CAMPAIGN_PRODUCT_ID ] ?? 0 ) === $campaignProductId ) {
+				$quantity += max( 0, (int) ( $item['quantity'] ?? 0 ) );
+			}
+		}
+		return $quantity;
 	}
 
 	/**
@@ -263,10 +279,13 @@ final class Stock {
 	}
 
 	private function throwLimitError(): void {
-		$message = __( 'A campaign item has reached its campaign limit. Please reduce the quantity and try again.', 'now-campaign-storefronts' );
 		if ( class_exists( '\Automattic\WooCommerce\StoreApi\Exceptions\RouteException' ) ) {
-			throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException( 'nowcastf_campaign_limit', $message, 409 );
+			throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+				'nowcastf_campaign_limit',
+				esc_html__( 'A campaign item has reached its campaign limit. Please reduce the quantity and try again.', 'now-campaign-storefronts' ),
+				409
+			);
 		}
-		throw new \RuntimeException( $message );
+		throw new \RuntimeException( esc_html__( 'A campaign item has reached its campaign limit. Please reduce the quantity and try again.', 'now-campaign-storefronts' ) );
 	}
 }

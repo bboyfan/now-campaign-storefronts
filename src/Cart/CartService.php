@@ -152,16 +152,8 @@ final class CartService {
 			throw new \RuntimeException( esc_html__( 'This product is not currently purchasable.', 'now-campaign-storefronts' ) );
 		}
 		$remaining = $this->stock->remaining( $item );
-		if ( null !== $remaining ) {
-			$inCart = 0;
-			foreach ( WC()->cart ? WC()->cart->get_cart() : [] as $cartItem ) {
-				if ( absint( $cartItem['_woo_campaign_product_id'] ?? 0 ) === $campaignProductId ) {
-					$inCart += max( 0, (int) ( $cartItem['quantity'] ?? 0 ) );
-				}
-			}
-			if ( $inCart + $quantity > $remaining ) {
-				throw new \RuntimeException( esc_html__( 'This campaign item has reached its campaign limit.', 'now-campaign-storefronts' ) );
-			}
+		if ( null !== $remaining && $this->stock->quantityInCart( $campaignProductId ) + $quantity > $remaining ) {
+			throw new \RuntimeException( esc_html__( 'This campaign item has reached its campaign limit.', 'now-campaign-storefronts' ) );
 		}
 		return [ 'campaign_id' => $campaignId, 'campaign_product_id' => $campaignProductId, 'quantity' => $quantity, 'item' => $item, 'product' => $product ];
 	}
