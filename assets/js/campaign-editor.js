@@ -107,6 +107,7 @@
       '</div>' +
       '<div class="nowcastf-editor-product-fields">' +
         '<label><span>Campaign Price</span><input type="text" class="wc_input_price" inputmode="decimal" value="' + escapeHtml(product.campaignPrice) + '" data-product-price required><small data-saving-preview>' + savingsText(product.wooPrice, product.campaignPrice) + '</small></label>' +
+        '<label><span>' + escapeHtml(config.i18n.campaignLimit || 'Campaign limit') + '</span><input type="number" min="1" step="1" inputmode="numeric" value="' + (Number(product.campaignLimit) > 0 ? Number(product.campaignLimit) : '') + '" data-product-limit placeholder="' + escapeHtml(config.i18n.unlimited || 'Unlimited') + '"><small>' + escapeHtml((config.i18n.sold || 'Sold') + ': ' + Number(product.soldQuantity || 0) + (product.remaining !== null && product.remaining !== undefined ? ' · ' + (config.i18n.remaining || 'Remaining') + ': ' + Number(product.remaining) : '')) + '</small></label>' +
         '<label><span>' + escapeHtml(config.i18n.displayStatus || 'Display status') + '</span><select data-product-status><option value="active"' + (product.status === 'active' ? ' selected' : '') + '>' + escapeHtml(config.i18n.visible || 'Visible') + '</option><option value="paused"' + (product.status === 'paused' ? ' selected' : '') + '>' + escapeHtml(config.i18n.hidden || 'Hidden') + '</option></select></label>' +
         '<label class="wide"><span>' + escapeHtml(config.i18n.campaignProductCopy || 'Campaign product copy') + '</span><textarea rows="2" data-product-copy placeholder="' + escapeHtml(config.i18n.campaignProductCopyPlaceholder || 'Used only in this campaign and does not change the WooCommerce product description.') + '">' + escapeHtml(product.campaignCopy || '') + '</textarea></label>' +
       '</div>' +
@@ -253,6 +254,9 @@
         wooPriceHtml: item.wooPriceHtml || '',
         stockHtml: item.stockHtml || '',
         campaignPrice: price || item.wooPrice,
+        campaignLimit: 0,
+        soldQuantity: 0,
+        remaining: null,
         campaignCopy: '',
         status: 'active',
         displayOrder: productsForSection(targetSectionKey).length
@@ -296,6 +300,7 @@
           saleable_id: Number(product.saleableId),
           section_key: section.clientKey,
           campaign_price: String(product.campaignPrice || ''),
+          campaign_limit: Number(product.campaignLimit || 0),
           campaign_copy: product.campaignCopy || '',
           status: product.status || 'active',
           display_order: index
@@ -325,6 +330,7 @@
     var product = products.find(function (item) { return Number(item.saleableId) === saleableId; });
     if (product) { product.campaignPrice = this.value; $(this).siblings('[data-saving-preview]').text(savingsText(product.wooPrice, this.value)); }
   });
+  $(document).on('input', '[data-product-limit]', function () { var id = Number($(this).closest('[data-saleable-id]').attr('data-saleable-id')); var product = products.find(function (item) { return Number(item.saleableId) === id; }); if (product) product.campaignLimit = Math.max(0, parseInt(this.value || '0', 10) || 0); });
   $(document).on('input', '[data-product-copy]', function () { var id = Number($(this).closest('[data-saleable-id]').attr('data-saleable-id')); var product = products.find(function (item) { return Number(item.saleableId) === id; }); if (product) product.campaignCopy = this.value; });
   $(document).on('change', '[data-product-status]', function () { var id = Number($(this).closest('[data-saleable-id]').attr('data-saleable-id')); var product = products.find(function (item) { return Number(item.saleableId) === id; }); if (product) product.status = this.value; });
   $(document).on('change', '[data-product-section]', function () { var id = Number($(this).closest('[data-saleable-id]').attr('data-saleable-id')); var product = products.find(function (item) { return Number(item.saleableId) === id; }); if (product) { product.sectionKey = this.value; product.displayOrder = productsForSection(this.value).length; render(); } });

@@ -8,6 +8,7 @@ use Bboyfan\NowCampaignStorefronts\Campaign\Meta;
 use Bboyfan\NowCampaignStorefronts\Campaign\PostType;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\CampaignSection;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
@@ -33,6 +34,7 @@ final class CampaignEditor {
 		private CampaignProductService $campaignProductService,
 		private ProductAdapter $products,
 		private CampaignReportService $reports,
+		private Stock $stock,
 	) {}
 
 	public function register(): void {
@@ -218,7 +220,7 @@ final class CampaignEditor {
 							<label class="nowcastf-editor-field"><span><?php esc_html_e( 'Status', 'now-campaign-storefronts' ); ?></span><select name="campaign_post_status"><option value="draft" <?php selected( $campaign->post_status, 'draft' ); ?>><?php esc_html_e( 'Draft', 'now-campaign-storefronts' ); ?></option><option value="publish" <?php selected( $campaign->post_status, 'publish' ); ?>><?php esc_html_e( 'Published', 'now-campaign-storefronts' ); ?></option></select></label>
 							<label class="nowcastf-editor-field"><span><?php esc_html_e( 'Start time', 'now-campaign-storefronts' ); ?></span><input type="datetime-local" name="campaign_start_at" value="<?php echo esc_attr( $this->formatTimestamp( $start ) ); ?>"></label>
 							<label class="nowcastf-editor-field"><span><?php esc_html_e( 'End time', 'now-campaign-storefronts' ); ?></span><input type="datetime-local" name="campaign_end_at" value="<?php echo esc_attr( $this->formatTimestamp( $end ) ); ?>"></label>
-							<label class="nowcastf-editor-archive"><input type="checkbox" name="campaign_archived" value="1" <?php checked( $archived ); ?>><span><strong><?php esc_html_e( 'Archive campaign', 'now-campaign-storefronts' ); ?></strong><small><?php esc_html_e( 'Archived campaigns no longer allow checkout at campaign prices, while historical order attribution is preserved.', 'now-campaign-storefronts' ); ?></small></span></label>
+							<label class="nowcastf-editor-archive"><input type="checkbox" name="campaign_archived" value="1" <?php checked( $archived ); ?>><span><strong><?php esc_html_e( 'Pause campaign sales', 'now-campaign-storefronts' ); ?></strong><small><?php esc_html_e( 'Paused campaigns immediately stop campaign checkout while preserving historical order attribution.', 'now-campaign-storefronts' ); ?></small></span></label>
 						</section>
 
 						<section class="nowcastf-editor-card">
@@ -229,6 +231,8 @@ final class CampaignEditor {
 								<div><span><?php esc_html_e( 'Units', 'now-campaign-storefronts' ); ?></span><strong><?php echo esc_html( number_format_i18n( $report['units'] ) ); ?></strong></div>
 								<div><span><?php esc_html_e( 'Discount', 'now-campaign-storefronts' ); ?></span><strong><?php echo wp_kses_post( wc_price( $report['discount'] ) ); ?></strong></div>
 								<div><span><?php esc_html_e( 'Refund', 'now-campaign-storefronts' ); ?></span><strong><?php echo wp_kses_post( wc_price( $report['refund'] ) ); ?></strong></div>
+								<div><span><?php esc_html_e( 'Cancelled orders', 'now-campaign-storefronts' ); ?></span><strong><?php echo esc_html( number_format_i18n( (int) ( $report['cancelled_orders'] ?? 0 ) ) ); ?></strong></div>
+								<div><span><?php esc_html_e( 'Refunded orders', 'now-campaign-storefronts' ); ?></span><strong><?php echo esc_html( number_format_i18n( (int) ( $report['refunded_orders'] ?? 0 ) ) ); ?></strong></div>
 							</div>
 						</section>
 					</aside>
@@ -314,7 +318,7 @@ final class CampaignEditor {
 
 		if ( isset( $_POST['section_design_json'] ) ) {
 			$rawSectionDesign = sanitize_text_field( wp_unslash( (string) $_POST['section_design_json'] ) );
-			$sectionDesign = $this->sanitizeSectionDesignPayload( $this->decodeJsonArray( $rawSectionDesign ) );
+			$sectionDesign = $this->sanitizeSectionDesignPayload( '' === trim( $rawSectionDesign ) ? [] : $this->decodeJsonArray( $rawSectionDesign ) );
 			foreach ( $sections as $index => &$section ) {
 				$clientKey = $section['client_key'];
 				$design = $sectionDesign[ $clientKey ] ?? $sectionDesign[ $index ] ?? [];
@@ -329,14 +333,24 @@ final class CampaignEditor {
 		$mediaIds = null;
 		if ( isset( $_POST['campaign_media_ids'] ) ) {
 			$rawMediaIds = sanitize_text_field( wp_unslash( (string) $_POST['campaign_media_ids'] ) );
-			$mediaIds = $this->sanitizeMediaIdsPayload( $this->decodeJsonArray( $rawMediaIds ) );
+			$mediaIds = $this->sanitizeMediaIdsPayload( '' === trim( $rawMediaIds ) ? [] : $this->decodeJsonArray( $rawMediaIds ) );
 		}
 
 		$design = null;
 		if ( isset( $_POST['campaign_design_json'] ) ) {
 			$rawDesign = sanitize_text_field( wp_unslash( (string) $_POST['campaign_design_json'] ) );
-			$decodedDesign = $this->decodeJsonArray( $rawDesign );
+			$decodedDesign = '' === trim( $rawDesign ) ? [] : $this->decodeJsonArray( $rawDesign );
 			$design = Meta::sanitizeDesign( $decodedDesign );
+		}
+
+		$startAt = $this->parseDate( sanitize_text_field( wp_unslash( $_POST['campaign_start_at'] ?? '' ) ) );
+		$endAt   = $this->parseDate( sanitize_text_field( wp_unslash( $_POST['campaign_end_at'] ?? '' ) ) );
+		if ( $startAt > 0 && $endAt > 0 && $startAt > $endAt ) {
+			wp_die(
+				esc_html__( 'The campaign end time must be after the start time.', 'now-campaign-storefronts' ),
+				esc_html__( 'Invalid campaign schedule', 'now-campaign-storefronts' ),
+				[ 'response' => 400, 'back_link' => true ]
+			);
 		}
 
 		try {
@@ -361,8 +375,8 @@ final class CampaignEditor {
 				throw new \RuntimeException( $updated->get_error_message() );
 			}
 
-			$this->updateMeta( $campaignId, Meta::START_AT, $this->parseDate( sanitize_text_field( wp_unslash( $_POST['campaign_start_at'] ?? '' ) ) ) );
-			$this->updateMeta( $campaignId, Meta::END_AT, $this->parseDate( sanitize_text_field( wp_unslash( $_POST['campaign_end_at'] ?? '' ) ) ) );
+			$this->updateMeta( $campaignId, Meta::START_AT, $startAt );
+			$this->updateMeta( $campaignId, Meta::END_AT, $endAt );
 			$this->updateMeta( $campaignId, Meta::ARCHIVED, isset( $_POST['campaign_archived'] ) ? 1 : 0 );
 			if ( null !== $mediaIds ) {
 				$this->updateMeta( $campaignId, Meta::MEDIA_IDS, $mediaIds );
@@ -380,6 +394,7 @@ final class CampaignEditor {
 					'saleable_id'    => $product['saleable_id'],
 					'section_id'     => (int) ( $keyMap[ $sectionKey ] ?? $fallbackSectionId ),
 					'campaign_price' => $product['campaign_price'],
+					'campaign_limit' => $product['campaign_limit'],
 					'campaign_copy'  => $product['campaign_copy'],
 					'status'         => $product['status'],
 					'display_order'  => $product['display_order'],
@@ -464,6 +479,7 @@ final class CampaignEditor {
 			}
 		}
 		$fallbackKey = $sectionState[0]['clientKey'];
+		$soldByProduct = $this->stock->soldByCampaign( $campaignId );
 		$productState = [];
 		foreach ( $this->campaignProducts->forCampaign( $campaignId ) as $row ) {
 			$product = $this->products->get( $row->saleableId() );
@@ -485,6 +501,9 @@ final class CampaignEditor {
 				'wooPriceHtml' => wc_price( (float) $product->get_price( 'edit' ) ),
 				'stockHtml' => wc_get_stock_html( $product ),
 				'campaignPrice' => wc_format_localized_price( rtrim( rtrim( wc_format_decimal( $row->campaignPrice, false ), '0' ), '.' ) ),
+				'campaignLimit' => $row->campaignLimit,
+				'soldQuantity' => (int) ( $soldByProduct[ $row->id ] ?? 0 ),
+				'remaining' => $row->campaignLimit > 0 ? max( 0, $row->campaignLimit - (int) ( $soldByProduct[ $row->id ] ?? 0 ) ) : null,
 				'campaignCopy' => $row->campaignCopy,
 				'status' => $row->status,
 				'displayOrder' => $row->displayOrder,
@@ -522,7 +541,11 @@ final class CampaignEditor {
 				'productLayout' => __( 'Product layout', 'now-campaign-storefronts' ),
 				'productLayoutHelp' => __( 'The layout applies to the entire section to keep its presentation consistent.', 'now-campaign-storefronts' ),
 				'products' => __( 'Products', 'now-campaign-storefronts' ),
-				'productAuthorityHelp' => __( 'Campaign items store only campaign price, campaign copy, and display status. WooCommerce remains authoritative for name, image, and stock.', 'now-campaign-storefronts' ),
+				'productAuthorityHelp' => __( 'Campaign items store only campaign price, campaign limit, campaign copy, and display status. WooCommerce remains authoritative for name, image, and stock.', 'now-campaign-storefronts' ),
+				'campaignLimit' => __( 'Campaign limit', 'now-campaign-storefronts' ),
+				'unlimited' => __( 'Unlimited', 'now-campaign-storefronts' ),
+				'sold' => __( 'Sold', 'now-campaign-storefronts' ),
+				'remaining' => __( 'Remaining', 'now-campaign-storefronts' ),
 				'displayStatus' => __( 'Display status', 'now-campaign-storefronts' ),
 				'visible' => __( 'Visible', 'now-campaign-storefronts' ),
 				'hidden' => __( 'Hidden', 'now-campaign-storefronts' ),
@@ -558,6 +581,9 @@ final class CampaignEditor {
 			'wooPrice' => (float) $product->get_price( 'edit' ),
 			'wooPriceHtml' => wc_price( (float) $product->get_price( 'edit' ) ),
 			'stockHtml' => wc_get_stock_html( $product ),
+			'campaignLimit' => 0,
+			'soldQuantity' => 0,
+			'remaining' => null,
 		];
 	}
 
@@ -656,6 +682,7 @@ final class CampaignEditor {
 				'saleable_id'    => absint( $item['saleable_id'] ?? 0 ),
 				'section_key'    => sanitize_key( (string) ( $item['section_key'] ?? '' ) ),
 				'campaign_price' => (string) wc_format_decimal( $item['campaign_price'] ?? '' ),
+				'campaign_limit' => absint( $item['campaign_limit'] ?? 0 ),
 				'campaign_copy'  => wp_kses_post( (string) ( $item['campaign_copy'] ?? '' ) ),
 				'status'         => 'paused' === (string) ( $item['status'] ?? 'active' ) ? 'paused' : 'active',
 				'display_order'  => isset( $item['display_order'] ) ? absint( $item['display_order'] ) : (int) $position,

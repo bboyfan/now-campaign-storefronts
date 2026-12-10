@@ -15,6 +15,7 @@ final class CampaignReportCache {
 
 	public function register(): void {
 		add_action( 'woocommerce_checkout_order_created', [ $this, 'invalidateOrder' ] );
+		add_action( 'woocommerce_store_api_checkout_order_processed', [ $this, 'invalidateOrder' ] );
 		add_action( 'woocommerce_order_status_changed', [ $this, 'invalidateOrderId' ], 10, 4 );
 		add_action( 'woocommerce_payment_complete', [ $this, 'invalidateOrderId' ] );
 		add_action( 'woocommerce_order_refunded', [ $this, 'invalidateOrderId' ], 10, 2 );

@@ -39,8 +39,9 @@ final class Shortcodes {
 		if ( $campaignId <= 0 || ! $this->campaigns->find( $campaignId ) ) {
 			return '';
 		}
-		if ( ! $this->campaigns->isActive( $campaignId ) ) {
-			return '<div class="woocommerce-info woo-campaign-unavailable">' . esc_html__( 'This campaign is not currently available.', 'now-campaign-storefronts' ) . '</div>';
+		$state = $this->campaigns->state( $campaignId );
+		if ( empty( $state['active'] ) ) {
+			return '<div class="woocommerce-info woo-campaign-unavailable">' . esc_html( $this->unavailableMessage( $state ) ) . '</div>';
 		}
 		return $this->bulkPricingNotice->render( $campaignId ) . $this->sections->render( $campaignId );
 	}
@@ -48,5 +49,29 @@ final class Shortcodes {
 	public function miniCart(): string {
 		CampaignRenderer::markMiniCartRendered();
 		return $this->miniCart->render();
+	}
+
+	/**
+	 * @param array{status: string, start: int, end: int} $state Lifecycle state.
+	 */
+	private function unavailableMessage( array $state ): string {
+		switch ( (string) $state['status'] ) {
+			case 'paused':
+				return __( 'This campaign is paused.', 'now-campaign-storefronts' );
+			case 'scheduled':
+				return (int) $state['start'] > 0
+					? sprintf(
+						/* translators: %s: campaign start date */
+						__( 'This campaign starts on %s.', 'now-campaign-storefronts' ),
+						wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $state['start'], wp_timezone() )
+					)
+					: __( 'This campaign has not started yet.', 'now-campaign-storefronts' );
+			case 'expired':
+				return __( 'This campaign has ended.', 'now-campaign-storefronts' );
+			case 'invalid':
+				return __( 'This campaign schedule is invalid.', 'now-campaign-storefronts' );
+			default:
+				return __( 'This campaign is not currently available.', 'now-campaign-storefronts' );
+		}
 	}
 }

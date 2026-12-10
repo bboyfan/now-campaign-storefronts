@@ -16,6 +16,7 @@ use Bboyfan\NowCampaignStorefronts\Campaign\PostType;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProductPresentationResolver;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
 use Bboyfan\NowCampaignStorefronts\Cart\AjaxController;
@@ -80,9 +81,10 @@ final class Plugin {
 		$products = new ProductAdapter();
 		$campaignProductService = new CampaignProductService( $campaignProducts, $products, $campaigns );
 		$campaignSectionService = new CampaignSectionService( $campaignSections, $campaigns );
-		$priceResolver = new CampaignPriceResolver( $campaigns, $campaignProducts );
+		$stock = new Stock( $campaignProducts );
+		$priceResolver = new CampaignPriceResolver( $campaigns, $campaignProducts, $campaignSections );
 		$bulkPricing = new CampaignBulkPricing();
-		$cart = new CartService( $priceResolver, $campaignProducts, $products, $campaigns );
+		$cart = new CartService( $priceResolver, $campaignProducts, $products, $campaigns, $stock );
 		$reports = new CampaignReportService();
 		$detailedReports = new CampaignDetailedReportService( $reports );
 		$reportCache = new CampaignReportCache( $detailedReports );
@@ -91,8 +93,9 @@ final class Plugin {
 		$reportController = new CampaignReportController( $reportShare, $reportCache );
 		$campaignDuplicator = new CampaignDuplicator( $campaigns, $campaignSections, $campaignProducts, $reportShare );
 
+		$stock->register();
 		( new CartPriceApplier( $priceResolver, $bulkPricing ) )->register();
-		( new CartValidator( $priceResolver, $products ) )->register();
+		( new CartValidator( $priceResolver, $products, $stock ) )->register();
 		( new AjaxController( $cart ) )->register();
 		( new OrderAttribution() )->register();
 		( new OrderCampaignIndex() )->register();
@@ -102,7 +105,7 @@ final class Plugin {
 		$storefrontAssets = new StorefrontAssets();
 		$storefrontAssets->register();
 		$miniCart = new MiniCart( $cart, $storefrontAssets );
-		$presentationResolver = new CampaignProductPresentationResolver( $products );
+		$presentationResolver = new CampaignProductPresentationResolver( $products, $stock );
 		$sectionRenderer = new CampaignSectionRenderer( $campaignSections, $campaignProducts, $products, $presentationResolver );
 		$bulkPricingNotice = new BulkPricingNotice( $bulkPricing );
 		( new Shortcodes( $campaigns, $sectionRenderer, $bulkPricingNotice, $miniCart, $storefrontAssets ) )->register();
@@ -134,7 +137,8 @@ final class Plugin {
 				$campaignProducts,
 				$campaignProductService,
 				$products,
-				$reports
+				$reports,
+				$stock
 			) )->register();
 			( new CampaignPresentation( $campaignSections ) )->register();
 			( new CampaignBulkPricingAdmin() )->register();

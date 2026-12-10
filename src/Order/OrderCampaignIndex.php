@@ -9,6 +9,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class OrderCampaignIndex {
 	public function register(): void {
 		add_action( 'woocommerce_checkout_order_created', [ $this, 'index' ] );
+		add_action( 'woocommerce_store_api_checkout_order_processed', [ $this, 'index' ] );
 	}
 
 	public function index( \WC_Order $order ): void {

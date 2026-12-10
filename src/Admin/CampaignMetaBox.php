@@ -94,6 +94,8 @@ final class CampaignMetaBox {
 			<?php $this->metric( __( 'Campaign subtotal', 'now-campaign-storefronts' ), wc_price( $report['campaign_subtotal'] ), true ); ?>
 			<?php $this->metric( __( 'Discounts', 'now-campaign-storefronts' ), wc_price( $report['discount'] ), true ); ?>
 			<?php $this->metric( __( 'Refunds', 'now-campaign-storefronts' ), wc_price( $report['refund'] ), true ); ?>
+			<?php $this->metric( __( 'Cancelled orders', 'now-campaign-storefronts' ), number_format_i18n( $report['cancelled_orders'] ?? 0 ) ); ?>
+			<?php $this->metric( __( 'Refunded orders', 'now-campaign-storefronts' ), number_format_i18n( $report['refunded_orders'] ?? 0 ) ); ?>
 			<?php $this->metric( __( 'Pending', 'now-campaign-storefronts' ), number_format_i18n( $report['pending_orders'] ) ); ?>
 		</div>
 		<?php if ( (int) $report['refunded_units'] > 0 ) : ?>

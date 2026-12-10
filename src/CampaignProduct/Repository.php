@@ -48,6 +48,33 @@ final class Repository {
 		return array_map( fn( array $row ): CampaignProduct => $this->hydrate( $row ), $rows ?: [] );
 	}
 
+	/**
+	 * Product counts for the Campaign list in one query.
+	 *
+	 * @param list<int> $campaignIds Campaign IDs.
+	 * @return array<int, array{total: int, active: int}>
+	 */
+	public function countsForCampaigns( array $campaignIds ): array {
+		global $wpdb;
+		$campaignIds = array_values( array_unique( array_filter( array_map( 'absint', $campaignIds ) ) ) );
+		if ( ! $campaignIds ) {
+			return [];
+		}
+		$table = Table::name();
+		$placeholders = implode( ',', array_fill( 0, count( $campaignIds ), '%d' ) );
+		$sql = "SELECT campaign_id, COUNT(*) AS total, SUM(CASE WHEN status = %s THEN 1 ELSE 0 END) AS active FROM {$table} WHERE campaign_id IN ({$placeholders}) GROUP BY campaign_id";
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...array_merge( [ 'active' ], $campaignIds ) ), ARRAY_A );
+		$counts = [];
+		foreach ( $rows ?: [] as $row ) {
+			$counts[ (int) $row['campaign_id'] ] = [
+				'total'  => (int) $row['total'],
+				'active' => (int) $row['active'],
+			];
+		}
+		return $counts;
+	}
+
 	public function replaceForCampaign( int $campaignId, array $rows ): void {
 		global $wpdb;
 		$table = Table::name();
@@ -65,6 +92,7 @@ final class Repository {
 			$data = [
 				'section_id'     => (int) ( $row['section_id'] ?? 0 ),
 				'campaign_price' => (string) $row['campaign_price'],
+				'campaign_limit' => absint( $row['campaign_limit'] ?? 0 ),
 				'campaign_copy'  => (string) ( $row['campaign_copy'] ?? '' ),
 				'status'         => (string) $row['status'],
 				'display_order'  => (int) $row['display_order'],
@@ -79,7 +107,7 @@ final class Repository {
 					$table,
 					$data,
 					[ 'id' => $existingItem->id, 'campaign_id' => $campaignId ],
-					[ '%d', '%s', '%s', '%s', '%d', '%s' ],
+					[ '%d', '%s', '%d', '%s', '%s', '%d', '%s' ],
 					[ '%d', '%d' ]
 				);
 				if ( false === $result ) {
@@ -97,7 +125,7 @@ final class Repository {
 			$result = $wpdb->insert(
 				$table,
 				$data,
-				[ '%d', '%s', '%s', '%s', '%d', '%s', '%d', '%d', '%d', '%s' ]
+				[ '%d', '%s', '%d', '%s', '%s', '%d', '%s', '%d', '%d', '%d', '%s' ]
 			);
 			if ( false === $result || (int) $wpdb->insert_id <= 0 ) {
 				throw new \RuntimeException( 'Could not create campaign product.' );
@@ -134,6 +162,7 @@ final class Repository {
 			(int) $row['product_id'],
 			(int) $row['variation_id'],
 			(string) $row['campaign_price'],
+			absint( $row['campaign_limit'] ?? 0 ),
 			(string) ( $row['campaign_copy'] ?? '' ),
 			(string) $row['status'],
 			(int) $row['display_order']

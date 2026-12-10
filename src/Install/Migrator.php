@@ -11,7 +11,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class Migrator {
-	public const DB_VERSION = '4';
+	public const DB_VERSION = '5';
 	private const OPTION_KEY = 'nowcastf_db_version';
 
 	public function maybeMigrate(): void {
@@ -36,6 +36,7 @@ final class Migrator {
 			product_id BIGINT UNSIGNED NOT NULL,
 			variation_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
 			campaign_price DECIMAL(26,8) NOT NULL,
+			campaign_limit INT UNSIGNED NOT NULL DEFAULT 0,
 			campaign_copy TEXT NULL,
 			status VARCHAR(20) NOT NULL DEFAULT 'active',
 			display_order INT UNSIGNED NOT NULL DEFAULT 0,

@@ -2,6 +2,25 @@
 
 All notable changes to NOW Campaign Storefronts for WooCommerce are documented here. Historical entries retain their release-time names.
 
+## 1.4.7 — 2026-12-10
+
+### Added
+
+- Per-campaign product quantity limits, including cart quantity checks, Store API validation, and remaining quantity display.
+- Immediate pause/resume controls for campaign sales while preserving historical order attribution.
+- Cancelled and refunded order counts in campaign reports.
+
+### Fixed
+
+- Campaign order lookup now works on both legacy WooCommerce order storage and HPOS; legacy stores no longer ignore campaign meta queries.
+- Campaign Editor now renders sections and saves optional JSON fields correctly.
+- Campaign stock releases quota for cancelled orders and partial refunds.
+
+### Changed
+
+- Campaign list product counts are batched instead of queried per row.
+- Campaign report summaries are memoized per request to avoid duplicate admin scans.
+
 ## 1.4.6 — 2026-08-24
 
 ### Fixed

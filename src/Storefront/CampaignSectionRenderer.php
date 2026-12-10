@@ -37,10 +37,11 @@ final class CampaignSectionRenderer {
 			$knownSectionIds[ $section->id ] = true;
 			$bySection[ $section->id ] = [];
 		}
-		$firstSectionId = $sections[0]->id;
 		foreach ( $products as $product ) {
-			$sectionId = isset( $knownSectionIds[ $product->sectionId ] ) ? $product->sectionId : $firstSectionId;
-			$bySection[ $sectionId ][] = $product;
+			if ( ! isset( $knownSectionIds[ $product->sectionId ] ) ) {
+				continue;
+			}
+			$bySection[ $product->sectionId ][] = $product;
 		}
 
 		ob_start();

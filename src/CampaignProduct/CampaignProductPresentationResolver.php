@@ -18,6 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class CampaignProductPresentationResolver {
 	public function __construct(
 		private ProductAdapter $products,
+		private Stock $stock,
 	) {}
 
 	/**
@@ -46,7 +47,8 @@ final class CampaignProductPresentationResolver {
 		$parent = $row->variationId > 0 ? $this->products->get( $row->productId ) : $product;
 		$displayProduct = $parent instanceof \WC_Product ? $parent : $product;
 		$imageId = $product->get_image_id() ?: $displayProduct->get_image_id();
-		$available = $product->is_purchasable() && $product->is_in_stock();
+		$remaining = $this->stock->remaining( $row );
+		$available = $product->is_purchasable() && $product->is_in_stock() && ( null === $remaining || $remaining > 0 );
 		$title = $this->normalizeName( $displayProduct->get_name() );
 		$variation = $product instanceof \WC_Product_Variation ? $this->variationLabel( $product ) : '';
 		$displayTitle = '' !== $variation ? $title . ' - ' . $variation : $title;
@@ -65,11 +67,17 @@ final class CampaignProductPresentationResolver {
 			'base'                => (float) $product->get_price( 'edit' ),
 			'campaign'            => (float) $row->campaignPrice,
 			'available'           => $available,
-			'stock_note'          => $available ? $this->stockNote( $product ) : '',
+			'stock_note'          => $this->stockNote( $product, $remaining ),
 		];
 	}
 
-	private function stockNote( \WC_Product $product ): string {
+	private function stockNote( \WC_Product $product, ?int $remaining = null ): string {
+		if ( null !== $remaining && $remaining <= 0 ) {
+			return __( 'Campaign limit reached', 'now-campaign-storefronts' );
+		}
+		if ( null !== $remaining && $remaining <= 10 ) {
+			return sprintf( /* translators: %d: remaining campaign quantity */ __( 'Only %d left', 'now-campaign-storefronts' ), $remaining );
+		}
 		if ( ! $product->managing_stock() ) {
 			return '';
 		}

@@ -41,6 +41,7 @@ final class Service {
 				'product_id'     => $normalized['product_id'],
 				'variation_id'   => $normalized['variation_id'],
 				'campaign_price' => $price,
+				'campaign_limit' => absint( $input['campaign_limit'] ?? 0 ),
 				'campaign_copy'  => wp_kses_post( (string) ( $input['campaign_copy'] ?? '' ) ),
 				'status'         => $status,
 				'display_order'  => isset( $input['display_order'] ) ? absint( $input['display_order'] ) : (int) $position,

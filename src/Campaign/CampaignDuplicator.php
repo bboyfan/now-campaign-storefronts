@@ -168,13 +168,14 @@ final class CampaignDuplicator {
 					'product_id'     => $row->productId,
 					'variation_id'   => $row->variationId,
 					'campaign_price' => $row->campaignPrice,
+					'campaign_limit' => $row->campaignLimit,
 					'campaign_copy'  => $row->campaignCopy,
 					'status'         => $row->status,
 					'display_order'  => $row->displayOrder,
 					'created_at'     => $now,
 					'updated_at'     => $now,
 				],
-				[ '%d', '%d', '%d', '%d', '%s', '%s', '%s', '%d', '%s', '%s' ]
+				[ '%d', '%d', '%d', '%d', '%s', '%d', '%s', '%s', '%d', '%s', '%s' ]
 			);
 			if ( false === $result || (int) $wpdb->insert_id <= 0 ) {
 				throw new \RuntimeException( 'Unable to create a duplicated Campaign product.' );

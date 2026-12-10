@@ -1,0 +1,199 @@
+<?php
+/**
+ * Local WP-CLI integration check for Campaign quota, pause and reporting.
+ *
+ * Run from the WordPress root:
+ * wp eval-file wp-content/plugins/now-campaign-storefronts/tests/campaign-stock.php
+ */
+
+if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
+	exit( 1 );
+}
+if ( ! class_exists( 'WooCommerce' ) ) {
+	WP_CLI::error( 'WooCommerce must be active.' );
+}
+
+use Bboyfan\NowCampaignStorefronts\Campaign\CampaignRepository;
+use Bboyfan\NowCampaignStorefronts\Campaign\Meta;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
+use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
+use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
+use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
+use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
+use Bboyfan\NowCampaignStorefronts\Reporting\CampaignReportService;
+
+$failures = [];
+$check = static function ( bool $condition, string $message ) use ( &$failures ): void {
+	if ( ! $condition ) {
+		$failures[] = $message;
+	}
+};
+
+$suffix  = wp_generate_password( 8, false, false );
+$created = [
+	'products' => [],
+	'orders'   => [],
+	'campaign' => 0,
+];
+
+try {
+	$product = new \WC_Product_Simple();
+	$product->set_name( 'NOW Campaign Stock Test ' . $suffix );
+	$product->set_regular_price( '100' );
+	$product->set_status( 'publish' );
+	$product->save();
+	$created['products'][] = $product->get_id();
+
+	$campaignId = wp_insert_post(
+		[
+			'post_type'   => 'nowcastf_campaign',
+			'post_status' => 'publish',
+			'post_title'  => 'NOW Campaign Stock Test ' . $suffix,
+			'post_name'   => 'now-campaign-stock-test-' . strtolower( $suffix ),
+		],
+		true
+	);
+	if ( is_wp_error( $campaignId ) ) {
+		throw new RuntimeException( $campaignId->get_error_message() );
+	}
+	$created['campaign'] = (int) $campaignId;
+
+	$campaigns      = new CampaignRepository();
+	$sections       = new CampaignSectionRepository();
+	$sectionService = new CampaignSectionService( $sections, $campaigns );
+	$sectionId      = $sectionService->ensureDefault( $campaignId );
+	$products       = new CampaignProductRepository();
+	$productService = new CampaignProductService( $products, new ProductAdapter(), $campaigns );
+	$productService->replace(
+		$campaignId,
+		[
+			[
+				'saleable_id'    => $product->get_id(),
+				'section_id'     => $sectionId,
+				'campaign_price' => '90',
+				'campaign_limit' => 5,
+				'status'         => 'active',
+				'display_order'  => 0,
+			],
+		],
+		false
+	);
+	$campaignProduct = $products->forCampaign( $campaignId )[0] ?? null;
+	$check( $campaignProduct instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct, 'Campaign product was created.' );
+	$check( $campaignProduct && 5 === $campaignProduct->campaignLimit, 'Campaign limit was persisted.' );
+
+	$stock = new Stock( $products );
+	$check( 5 === $stock->remaining( $campaignProduct ), 'A fresh campaign starts with the full limit.' );
+
+	$makeOrder = static function () use ( $campaignId, $campaignProduct, $product ): \WC_Order {
+		$order = wc_create_order( [ 'status' => 'pending' ] );
+		$item  = new \WC_Order_Item_Product();
+		$item->set_product_id( $product->get_id() );
+		$item->set_variation_id( 0 );
+		$item->set_quantity( 2 );
+		$item->set_name( $product->get_name() );
+		$item->set_total( 180 );
+		$item->add_meta_data( '_woo_campaign_id', $campaignId );
+		$item->add_meta_data( '_woo_campaign_product_id', $campaignProduct->id );
+		$item->add_meta_data( '_woo_campaign_price', '90' );
+		$item->add_meta_data( '_woo_campaign_base_price', '100' );
+		$item->add_meta_data( '_woo_campaign_title', get_the_title( $campaignId ) );
+		$item->add_meta_data( '_woo_campaign_slug', get_post_field( 'post_name', $campaignId ) );
+		$order->add_item( $item );
+		$order->calculate_totals();
+		$order->set_status( 'completed' );
+		$order->save();
+		( new OrderCampaignIndex() )->index( $order );
+		return $order;
+	};
+
+	$order = $makeOrder();
+	$created['orders'][] = $order->get_id();
+	$stock = new Stock( $products );
+	$check( 3 === $stock->remaining( $campaignProduct ), 'A completed order consumes Campaign quota.' );
+
+	$report = ( new CampaignReportService() )->report( $campaignId );
+	$check( 1 === (int) $report['orders'], 'Report counts a paid campaign order.' );
+	$check( 2 === (int) $report['units'], 'Report counts campaign units.' );
+
+	update_post_meta( $campaignId, Meta::ARCHIVED, 1 );
+	$check( ! $campaigns->isActive( $campaignId ), 'Paused Campaign stops campaign availability.' );
+	$check( 'paused' === $campaigns->state( $campaignId )['status'], 'Paused Campaign has a paused lifecycle state.' );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false !== stripos( $rendered, 'paused' ), 'Storefront explains that the Campaign is paused.' );
+	update_post_meta( $campaignId, Meta::ARCHIVED, 0 );
+
+	$order->set_status( 'cancelled' );
+	$order->save();
+	$report = ( new CampaignReportService() )->report( $campaignId );
+	$check( 0 === (int) $report['orders'], 'Cancelled orders are not counted as paid orders.' );
+	$check( 1 === (int) $report['cancelled_orders'], 'Report counts cancelled campaign orders.' );
+	$stock = new Stock( $products );
+	$check( 0 === (int) ( $stock->soldByCampaign( $campaignId )[ $campaignProduct->id ] ?? 0 ), 'Cancelled orders release Campaign quota.' );
+	$check( 5 === $stock->remaining( $campaignProduct ), 'Cancelled orders restore Campaign quota.' );
+
+	global $wpdb;
+	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'paused' ], [ 'id' => $sectionId ], [ '%s' ], [ '%d' ] );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false === strpos( $rendered, $product->get_name() ), 'A paused section does not leak its products into another section.' );
+	$resolver = new \Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver( $campaigns, $products, $sections );
+	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A paused section is not purchasable.' );
+	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'active' ], [ 'id' => $sectionId ], [ '%s' ], [ '%d' ] );
+
+	update_post_meta( $campaignId, Meta::START_AT, time() + 100 );
+	update_post_meta( $campaignId, Meta::END_AT, time() + 50 );
+	$check( 'invalid' === $campaigns->state( $campaignId )['status'], 'An inverted schedule is reported as invalid.' );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false !== stripos( $rendered, 'invalid' ), 'Storefront explains an invalid schedule.' );
+	delete_post_meta( $campaignId, Meta::START_AT );
+	delete_post_meta( $campaignId, Meta::END_AT );
+
+	$refundOrder = $makeOrder();
+	$created['orders'][] = $refundOrder->get_id();
+	$refundItem = current( $refundOrder->get_items( 'line_item' ) );
+	$refund = wc_create_refund(
+		[
+			'amount'      => 90,
+			'reason'      => 'NOW Campaign stock test',
+			'order_id'    => $refundOrder->get_id(),
+			'line_items'  => [
+				$refundItem->get_id() => [
+					'qty'          => 1,
+					'refund_total' => 90,
+				],
+			],
+		]
+	);
+	$check( ! is_wp_error( $refund ), 'A partial refund was created for the report check.' );
+	$report = ( new CampaignReportService() )->report( $campaignId );
+	$check( 1 === (int) $report['orders'], 'The refunded order remains a paid order.' );
+	$check( 1 === (int) $report['refunded_orders'], 'Report counts an order with a partial refund.' );
+	$check( 1 === (int) $report['refunded_units'], 'Report counts a refunded campaign unit.' );
+	$stock = new Stock( $products );
+	$check( 1 === (int) ( $stock->soldByCampaign( $campaignId )[ $campaignProduct->id ] ?? 0 ), 'A partial refund releases one Campaign unit.' );
+} catch ( Throwable $error ) {
+	$failures[] = $error->getMessage();
+} finally {
+	foreach ( $created['orders'] as $orderId ) {
+		$order = wc_get_order( $orderId );
+		if ( $order ) {
+			$order->delete( true );
+		}
+	}
+	if ( $created['campaign'] > 0 ) {
+		wp_delete_post( $created['campaign'], true );
+	}
+	foreach ( $created['products'] as $productId ) {
+		$product = wc_get_product( $productId );
+		if ( $product ) {
+			$product->delete( true );
+		}
+	}
+}
+
+if ( $failures ) {
+	WP_CLI::error( implode( "\n", $failures ) );
+}
+WP_CLI::success( 'Campaign stock, pause and report checks passed.' );

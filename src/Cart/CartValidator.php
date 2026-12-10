@@ -2,6 +2,7 @@
 
 namespace Bboyfan\NowCampaignStorefronts\Cart;
 
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
 use Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 
@@ -13,6 +14,7 @@ final class CartValidator {
 	public function __construct(
 		private CampaignPriceResolver $resolver,
 		private ProductAdapter $products,
+		private Stock $stock,
 	) {}
 
 	public function register(): void {
@@ -37,5 +39,6 @@ final class CartValidator {
 				wc_add_notice( __( 'A campaign item in your cart is currently unavailable. Please update your cart before checkout.', 'now-campaign-storefronts' ), 'error' );
 			}
 		}
+		$this->stock->validateCart();
 	}
 }

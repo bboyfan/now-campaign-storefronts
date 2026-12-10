@@ -2,8 +2,8 @@
 Contributors: bboyfan
 Tags: woocommerce, group buy, bulk discount, influencer, landing page
 Requires at least: 6.5
-Tested up to: 7.1
-Stable tag: 1.4.6
+Tested up to: 7.2
+Stable tag: 1.4.7
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -26,6 +26,8 @@ NOW Campaign Storefronts is an independent open-source project and is not an off
 **Key Features:**
 
 * **Campaign-Specific Pricing**: Set special pricing for any WooCommerce product or variation — your catalog prices stay unchanged.
+* **Campaign Quantity Limits**: Give any campaign product its own quantity limit with cart, checkout, legacy order and HPOS enforcement.
+* **Pause Campaign Sales**: Pause an entire campaign immediately while preserving its history, attribution, and reports.
 * **Mix-and-Match Bulk Quantity Discounts**: Tiered percentage discounts based on total items purchased across the campaign. Customers mix any products to reach the next tier.
 * **One-Click Campaign Duplication**: Duplicate any campaign with all sections, products, bulk pricing, and visual styling preserved under fresh internal IDs.
 * **Three Dedicated Storefront Layouts**: Quick Order, Editorial, and Compact layouts, fully responsive for desktop and mobile.
@@ -109,7 +111,7 @@ Yes. Campaign Bulk Pricing lets you set tiered percentage discounts based on the
 
 = Can I share sales reports with influencers without exposing customer data? =
 
-Yes. External campaign reports are designed around aggregate sales metrics and product performance. They show net revenue, paid orders, units, refunds, and per-product breakdown — but never expose customer names, email addresses, phone numbers, addresses, or order numbers.
+Yes. External campaign reports are designed around aggregate sales metrics and product performance. They show net revenue, paid orders, cancelled and refunded order counts, units, refunds, and per-product breakdown — but never expose customer names, email addresses, phone numbers, addresses, or order numbers.
 
 = Does NOW Campaign Storefronts replace WooCommerce products or inventory? =
 
@@ -163,6 +165,15 @@ No. External reports are designed around aggregate sales metrics and product per
 4. Password-protected live sales report for influencer collaboration — revenue, orders, refunds, and product breakdown.
 
 == Changelog ==
+
+= 1.4.7 =
+* Added per-Campaign-product quantity limits with cart, checkout, Store API, legacy order and HPOS enforcement.
+* Added immediate pause/resume controls for campaign sales while preserving historical attribution.
+* Added cancelled and refunded order counts to campaign reports.
+* Fixed Campaign order lookup on legacy WooCommerce order storage by avoiding unsupported order meta queries.
+* Fixed Campaign Editor section rendering and optional JSON saves.
+* Reduced repeated campaign product list queries and report scans.
+* Added local WP-CLI integration coverage for stock, pause, section and report behavior.
 
 = 1.4.6 =
 * Fix admin and storefront styles after the NOW runtime prefix migration.

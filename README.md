@@ -18,12 +18,14 @@ NOW Campaign Storefronts is an independent open-source project and is not an off
 ## Features
 
 - Campaign-specific pricing for any WooCommerce product or variation — your catalog prices stay unchanged.
+- Per-campaign product quantity limits with checkout enforcement and remaining quantity display.
+- Immediate pause/resume for campaign sales without deleting historical attribution.
 - Mix-and-match bulk quantity discounts based on total campaign items purchased across products and variations.
 - Quick Order, Editorial, and Compact storefront layouts, fully responsive for desktop and mobile.
 - Campaign sections, image galleries, rich content, color customization, and WordPress shortcode support.
 - WooCommerce cart and session integration with Classic Checkout compatibility.
 - Automatic sales tracking per campaign on every WooCommerce order (HPOS compatible).
-- Live campaign reports with automatic refund deductions.
+- Live campaign reports with automatic refund deductions, cancelled and refunded order counts.
 - Password-protected sales reports shareable with influencers — no customer names, emails, or addresses exposed.
 - One-click campaign duplication with all sections, products, pricing, and styling preserved.
 - Native Bricks Builder integration: Custom Single Templates, Query Loops, Dynamic Data Tags, and campaign display conditions.
@@ -51,7 +53,7 @@ Campaign Bulk Pricing is a quantity-dependent Campaign Price, not a second disco
 - WooCommerce 8.0 or newer.
 - PHP 8.1 or newer.
 
-The current public release candidate is tested with WordPress 7.0 and WooCommerce 10.9.
+The current public release candidate is tested with WordPress 7.2 and WooCommerce 10.9.
 
 ## Architecture
 

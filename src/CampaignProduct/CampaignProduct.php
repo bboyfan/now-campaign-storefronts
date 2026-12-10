@@ -14,6 +14,7 @@ final class CampaignProduct {
 		public readonly int $productId,
 		public readonly int $variationId,
 		public readonly string $campaignPrice,
+		public readonly int $campaignLimit,
 		public readonly string $campaignCopy,
 		public readonly string $status,
 		public readonly int $displayOrder,

@@ -70,6 +70,8 @@ $nowcastf_products = $authenticated ? (array) ( $presented['products'] ?? [] ) :
 			<div><span><?php esc_html_e( 'Units', 'now-campaign-storefronts' ); ?></span><strong data-report-value="units"><?php echo esc_html( number_format_i18n( (int) ( $nowcastf_summary['units'] ?? 0 ) ) ); ?></strong></div>
 			<div><span><?php esc_html_e( 'Average Order', 'now-campaign-storefronts' ); ?></span><strong data-report-money="average_order"><?php echo $nowcastf_formatted['average_order'] ?? ''; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?></strong></div>
 			<div><span><?php esc_html_e( 'Pending Orders', 'now-campaign-storefronts' ); ?></span><strong data-report-value="pending_orders"><?php echo esc_html( number_format_i18n( (int) ( $nowcastf_summary['pending_orders'] ?? 0 ) ) ); ?></strong></div>
+			<div><span><?php esc_html_e( 'Cancelled Orders', 'now-campaign-storefronts' ); ?></span><strong data-report-value="cancelled_orders"><?php echo esc_html( number_format_i18n( (int) ( $nowcastf_summary['cancelled_orders'] ?? 0 ) ) ); ?></strong></div>
+			<div><span><?php esc_html_e( 'Refunded Orders', 'now-campaign-storefronts' ); ?></span><strong data-report-value="refunded_orders"><?php echo esc_html( number_format_i18n( (int) ( $nowcastf_summary['refunded_orders'] ?? 0 ) ) ); ?></strong></div>
 		</section>
 
 		<section class="nowcastf-report-breakdown">

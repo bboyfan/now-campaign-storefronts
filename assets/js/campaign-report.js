@@ -48,7 +48,7 @@
   function render(payload) {
     var summary = payload.summary || {};
     var formatted = payload.formatted || {};
-    ['orders', 'units', 'pending_orders', 'refunded_units'].forEach(function (key) {
+    ['orders', 'units', 'pending_orders', 'cancelled_orders', 'refunded_orders', 'refunded_units'].forEach(function (key) {
       setText('[data-report-value="' + key + '"]', numberFormat.format(Number(summary[key] || 0)));
     });
     ['campaign_subtotal', 'discount', 'refund', 'net_sales', 'average_order'].forEach(function (key) {
