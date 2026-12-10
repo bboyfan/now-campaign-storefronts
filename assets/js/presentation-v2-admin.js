@@ -23,6 +23,10 @@
     });
   }
 
+  function t(key, fallback) {
+    return state.i18n && state.i18n[key] ? state.i18n[key] : fallback;
+  }
+
   function ensureHiddenInputs() {
     var form = document.getElementById('nowcastf-editor-form');
     if (!form) return;
@@ -110,9 +114,10 @@
 
   function widthControl() {
     var actual = Number(design.content_width || 0);
-    return '<div class="nowcastf-design-control"><span>Content width (px)<em class="nowcastf-design-status" data-campaign-design-status>' + escapeHtml(actual ? (state.i18n && state.i18n.overridden ? state.i18n.overridden : 'Set') : (state.i18n && state.i18n.inherit ? state.i18n.inherit : 'Not set')) + '</em></span>' +
+    var label = t('contentWidth', 'Content width (px)');
+    return '<div class="nowcastf-design-control"><span>' + escapeHtml(label) + '<em class="nowcastf-design-status" data-campaign-design-status>' + escapeHtml(actual ? (state.i18n && state.i18n.overridden ? state.i18n.overridden : 'Set') : (state.i18n && state.i18n.inherit ? state.i18n.inherit : 'Not set')) + '</em></span>' +
       '<div class="nowcastf-color-control' + (actual ? '' : ' is-inherit') + '">' +
-        '<input type="number" aria-label="Content width (px)" min="800" max="1600" step="10" value="' + (actual || 1200) + '" data-campaign-design-width>' +
+        '<input type="number" aria-label="' + escapeHtml(label) + '" min="800" max="1600" step="10" value="' + (actual || 1200) + '" data-campaign-design-width>' +
         '<button type="button" class="button-link" data-campaign-design-width-reset>' + escapeHtml(state.i18n && state.i18n.inherit ? state.i18n.inherit : 'Not set') + '</button>' +
       '</div>' +
     '</div>';
@@ -129,7 +134,7 @@
     var gallery = document.createElement('div');
     gallery.className = 'nowcastf-gallery-panel woo-campaign-editor-field';
     gallery.setAttribute('data-campaign-gallery-root', '');
-    gallery.innerHTML = '<div class="nowcastf-presentation-heading"><div><span>Campaign media</span><h3>' + escapeHtml(state.i18n && state.i18n.imagesTitle ? state.i18n.imagesTitle : 'Campaign images') + '</h3><p>' + escapeHtml(state.i18n && state.i18n.imagesHelp ? state.i18n.imagesHelp : '') + '</p></div><button type="button" class="button" data-campaign-media-add><span class="dashicons dashicons-images-alt2"></span>' + escapeHtml(state.i18n && state.i18n.addImages ? state.i18n.addImages : 'Add images') + '</button></div><div data-campaign-gallery-content></div>';
+    gallery.innerHTML = '<div class="nowcastf-presentation-heading"><div><span>' + escapeHtml(t('mediaHeading', 'Campaign media')) + '</span><h3>' + escapeHtml(state.i18n && state.i18n.imagesTitle ? state.i18n.imagesTitle : 'Campaign images') + '</h3><p>' + escapeHtml(state.i18n && state.i18n.imagesHelp ? state.i18n.imagesHelp : '') + '</p></div><button type="button" class="button" data-campaign-media-add><span class="dashicons dashicons-images-alt2"></span>' + escapeHtml(state.i18n && state.i18n.addImages ? state.i18n.addImages : 'Add images') + '</button></div><div data-campaign-gallery-content></div>';
     if (descriptionField) contentCard.insertBefore(gallery, descriptionField);
     else contentCard.appendChild(gallery);
 
@@ -159,11 +164,11 @@
     var designPanel = document.createElement('div');
     designPanel.className = 'nowcastf-design-panel woo-campaign-editor-field';
     designPanel.innerHTML = '<div class="nowcastf-design-grid">' +
-        colorControl('Page background', 'page_bg', '#ffffff') +
-        colorControl('Text color', 'text_color', '#222222') +
-        colorControl('Accent color', 'accent_color', '#222222') +
-        colorControl('Surface color', 'surface_color', '#ffffff') +
-        colorControl('Border color', 'border_color', '#dddddd') +
+        colorControl(t('pageBackground', 'Page background'), 'page_bg', '#ffffff') +
+        colorControl(t('textColor', 'Text color'), 'text_color', '#222222') +
+        colorControl(t('accentColor', 'Accent color'), 'accent_color', '#222222') +
+        colorControl(t('surfaceColor', 'Surface color'), 'surface_color', '#ffffff') +
+        colorControl(t('borderColor', 'Border color'), 'border_color', '#dddddd') +
         widthControl() +
       '</div>';
     designCard.querySelector('[data-campaign-design-content]').appendChild(designPanel);
@@ -199,10 +204,10 @@
       var panel = document.createElement('div');
       panel.className = 'nowcastf-section-design-panel';
       panel.setAttribute('data-section-design-panel', '');
-      panel.innerHTML = '<div class="nowcastf-subheading"><strong>Section Design Override</strong><span>' + escapeHtml(state.i18n && state.i18n.sectionDesignHelp ? state.i18n.sectionDesignHelp : 'Empty values inherit from the campaign or active theme.') + '</span></div><div class="nowcastf-section-design-grid">' +
-        sectionColorControl('Title color', 'title_color', key, '#222222') +
-        sectionColorControl('CTA background', 'cta_bg_color', key, '#222222') +
-        sectionColorControl('CTA text color', 'cta_text_color', key, '#ffffff') +
+      panel.innerHTML = '<div class="nowcastf-subheading"><strong>' + escapeHtml(t('sectionDesignTitle', 'Section Design Override')) + '</strong><span>' + escapeHtml(state.i18n && state.i18n.sectionDesignHelp ? state.i18n.sectionDesignHelp : 'Empty values inherit from the campaign or active theme.') + '</span></div><div class="nowcastf-section-design-grid">' +
+        sectionColorControl(t('titleColor', 'Title color'), 'title_color', key, '#222222') +
+        sectionColorControl(t('ctaBackground', 'CTA background'), 'cta_bg_color', key, '#222222') +
+        sectionColorControl(t('ctaTextColor', 'CTA text color'), 'cta_text_color', key, '#ffffff') +
       '</div>';
       var layout = block.querySelector('.nowcastf-layout-picker, .woo-campaign-layout-picker');
       if (layout && layout.nextSibling) layout.parentNode.insertBefore(panel, layout.nextSibling);

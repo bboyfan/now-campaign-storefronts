@@ -12,7 +12,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 final class CampaignPresentation {
 	private const PAGE_SLUG = 'nowcastf-editor';
-	private const EDITOR_NONCE_ACTION = 'nowcastf_save_editor';
 
 	public function __construct( private CampaignSectionRepository $sections ) {}
 
@@ -20,7 +19,6 @@ final class CampaignPresentation {
 		add_action( 'load-admin_page_' . self::PAGE_SLUG, [ $this, 'setAdminTitle' ] );
 		add_action( 'load-nowcastf_campaign_page_' . self::PAGE_SLUG, [ $this, 'setAdminTitle' ] );
 		add_action( 'admin_enqueue_scripts', [ $this, 'enqueue' ], 20 );
-		add_action( 'nowcastf_updated', [ $this, 'persistSectionDesign' ], 20, 1 );
 	}
 
 	public function setAdminTitle(): void {
@@ -89,80 +87,6 @@ final class CampaignPresentation {
 		);
 	}
 
-	public function persistSectionDesign( int $campaignId ): void {
-		if ( ! isset( $_POST['section_design_json'], $_POST['sections_json'] ) || ! current_user_can( 'manage_woocommerce' ) ) {
-			return;
-		}
-		if ( 'nowcastf_save_editor' !== sanitize_key( wp_unslash( (string) ( $_POST['action'] ?? '' ) ) ) || $campaignId !== absint( wp_unslash( $_POST['campaign_id'] ?? 0 ) ) ) {
-			return;
-		}
-		$nonce = sanitize_text_field( wp_unslash( $_POST['nowcastf_editor_nonce'] ?? '' ) );
-		if ( ! wp_verify_nonce( $nonce, self::EDITOR_NONCE_ACTION ) ) {
-			return;
-		}
-
-		$rawSections = isset( $_POST['sections_json'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['sections_json'] ) ) : '';
-		$rawDesign   = isset( $_POST['section_design_json'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['section_design_json'] ) ) : '';
-
-		try {
-			$decodedSections = json_decode( $rawSections, true, 512, JSON_THROW_ON_ERROR );
-			$decodedDesign   = json_decode( $rawDesign, true, 512, JSON_THROW_ON_ERROR );
-		} catch ( \JsonException ) {
-			return;
-		}
-
-		if ( ! is_array( $decodedSections ) || ! is_array( $decodedDesign ) ) {
-			return;
-		}
-
-		$sanitizedSections = [];
-		foreach ( $decodedSections as $index => $item ) {
-			if ( ! is_array( $item ) ) {
-				continue;
-			}
-			$sanitizedSections[ absint( $index ) ] = [
-				'id'         => absint( $item['id'] ?? 0 ),
-				'client_key' => sanitize_key( (string) ( $item['client_key'] ?? '' ) ),
-			];
-		}
-
-		$sanitizedDesignMap = [];
-		foreach ( $decodedDesign as $key => $props ) {
-			if ( ! is_array( $props ) ) {
-				continue;
-			}
-			$cleanKey = is_numeric( $key ) ? absint( $key ) : sanitize_key( (string) $key );
-			$sanitizedDesignMap[ $cleanKey ] = [
-				'title_color'    => sanitize_hex_color( (string) ( $props['title_color'] ?? '' ) ) ?: '',
-				'copy_color'     => sanitize_hex_color( (string) ( $props['copy_color'] ?? '' ) ) ?: '',
-				'cta_bg_color'   => sanitize_hex_color( (string) ( $props['cta_bg_color'] ?? '' ) ) ?: '',
-				'cta_text_color' => sanitize_hex_color( (string) ( $props['cta_text_color'] ?? '' ) ) ?: '',
-			];
-		}
-
-		$savedSections = $this->sections->forCampaign( $campaignId );
-		$savedById = [];
-		foreach ( $savedSections as $savedSection ) {
-			$savedById[ $savedSection->id ] = $savedSection;
-		}
-
-		foreach ( $sanitizedSections as $index => $postedSection ) {
-			$clientKey = $postedSection['client_key'];
-			$design = $sanitizedDesignMap[ $clientKey ] ?? $sanitizedDesignMap[ $index ] ?? null;
-			if ( ! is_array( $design ) ) {
-				continue;
-			}
-
-			$sectionId = $postedSection['id'];
-			if ( $sectionId <= 0 || ! isset( $savedById[ $sectionId ] ) ) {
-				$sectionId = isset( $savedSections[ $index ] ) ? (int) $savedSections[ $index ]->id : 0;
-			}
-			if ( $sectionId > 0 ) {
-				$this->sections->updateDesign( $sectionId, $campaignId, $design );
-			}
-		}
-	}
-
 	private function state( int $campaignId ): array {
 		$mediaIds = get_post_meta( $campaignId, Meta::MEDIA_IDS, true );
 		$mediaIds = is_array( $mediaIds ) ? array_values( array_filter( array_map( 'absint', $mediaIds ) ) ) : [];
@@ -212,6 +136,19 @@ final class CampaignPresentation {
 				'emptyGallery' => __( 'No campaign images have been added yet.', 'now-campaign-storefronts' ),
 				'introLabel'  => __( 'Campaign introduction', 'now-campaign-storefronts' ),
 				'sectionDesignHelp' => __( 'Empty values inherit from the campaign or active theme.', 'now-campaign-storefronts' ),
+				'mediaHeading' => __( 'Campaign media', 'now-campaign-storefronts' ),
+				'pageBackground' => __( 'Page background', 'now-campaign-storefronts' ),
+				'textColor' => __( 'Text color', 'now-campaign-storefronts' ),
+				'accentColor' => __( 'Accent color', 'now-campaign-storefronts' ),
+				'surfaceColor' => __( 'Surface color', 'now-campaign-storefronts' ),
+				'borderColor' => __( 'Border color', 'now-campaign-storefronts' ),
+				'contentWidth' => __( 'Content width (px)', 'now-campaign-storefronts' ),
+				'sectionDesignTitle' => __( 'Section Design Override', 'now-campaign-storefronts' ),
+				'titleColor' => __( 'Title color', 'now-campaign-storefronts' ),
+				'ctaBackground' => __( 'CTA background', 'now-campaign-storefronts' ),
+				'ctaTextColor' => __( 'CTA text color', 'now-campaign-storefronts' ),
+				'showTitle' => __( 'Show page title', 'now-campaign-storefronts' ),
+				'copyColor' => __( 'Campaign product copy color', 'now-campaign-storefronts' ),
 			],
 		];
 	}

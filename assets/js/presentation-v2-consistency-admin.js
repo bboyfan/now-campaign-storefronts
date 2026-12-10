@@ -1,8 +1,8 @@
 (function ($) {
   'use strict';
 
-  var state = window.WooCampaignPresentation || {};
-  var editorState = window.WooCampaignEditor || {};
+  var state = window.BboyfanNowCastfPresentation || window.WooCampaignPresentation || {};
+  var editorState = window.BboyfanNowCastfEditor || window.WooCampaignEditor || {};
   if (!state.campaignId) return;
 
   var copyColors = {};
@@ -67,9 +67,10 @@
     var control = document.createElement('div');
     control.className = 'nowcastf-section-design-control';
     control.setAttribute('data-section-copy-control', '');
-    control.innerHTML = '<span>' + escapeHtml(state.i18n && state.i18n.copyColor ? state.i18n.copyColor : 'Campaign product copy color') + statusMarkup(!!actual) + '</span>' +
+    var copyColorLabel = state.i18n && state.i18n.copyColor ? state.i18n.copyColor : 'Campaign product copy color';
+    control.innerHTML = '<span>' + escapeHtml(copyColorLabel) + statusMarkup(!!actual) + '</span>' +
       '<div class="nowcastf-color-control' + (actual ? '' : ' is-inherit') + '">' +
-        '<input type="color" aria-label="Campaign product copy color" value="' + escapeHtml(actual || '#555555') + '" data-section-copy-color>' +
+        '<input type="color" aria-label="' + escapeHtml(copyColorLabel) + '" value="' + escapeHtml(actual || '#555555') + '" data-section-copy-color>' +
         '<button type="button" class="button-link" data-section-copy-color-reset>' + escapeHtml(unsetLabel()) + '</button>' +
       '</div>';
     grid.appendChild(control);
