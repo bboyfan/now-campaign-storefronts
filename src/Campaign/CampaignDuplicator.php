@@ -167,15 +167,16 @@ final class CampaignDuplicator {
 					'section_id'     => $sectionId,
 					'product_id'     => $row->productId,
 					'variation_id'   => $row->variationId,
-					'campaign_price' => $row->campaignPrice,
-					'campaign_limit' => $row->campaignLimit,
-					'campaign_copy'  => $row->campaignCopy,
-					'status'         => $row->status,
-					'display_order'  => $row->displayOrder,
-					'created_at'     => $now,
-					'updated_at'     => $now,
+					'campaign_price'        => $row->campaignPrice,
+					'remaining_quantity'    => $row->remainingQuantity,
+					'quota_review_required' => $row->quotaReviewRequired ? 1 : 0,
+					'campaign_copy'         => $row->campaignCopy,
+					'status'                => $row->status,
+					'display_order'         => $row->displayOrder,
+					'created_at'            => $now,
+					'updated_at'            => $now,
 				],
-				[ '%d', '%d', '%d', '%d', '%s', '%d', '%s', '%s', '%d', '%s', '%s' ]
+				[ '%d', '%d', '%d', '%d', '%s', '%d', '%d', '%s', '%s', '%d', '%s', '%s' ]
 			);
 			if ( false === $result || (int) $wpdb->insert_id <= 0 ) {
 				throw new \RuntimeException( 'Unable to create a duplicated Campaign product.' );

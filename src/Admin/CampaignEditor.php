@@ -8,7 +8,6 @@ use Bboyfan\NowCampaignStorefronts\Campaign\Meta;
 use Bboyfan\NowCampaignStorefronts\Campaign\PostType;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
-use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\CampaignSection;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
@@ -25,6 +24,12 @@ final class CampaignEditor {
 	private const AJAX_NONCE_ACTION = 'nowcastf_editor_ajax';
 	private const CREATE_ACTION = 'nowcastf_create_editor';
 
+	/**
+	 * Largest Campaign remaining quantity a PHP integer can represent; the
+	 * database column is BIGINT UNSIGNED, so only the runtime int bound limits it.
+	 */
+	private const MAX_REMAINING_QUANTITY = PHP_INT_MAX;
+
 	public function __construct(
 		private CampaignRepository $campaigns,
 		private CampaignService $campaignService,
@@ -34,7 +39,6 @@ final class CampaignEditor {
 		private CampaignProductService $campaignProductService,
 		private ProductAdapter $products,
 		private CampaignReportService $reports,
-		private Stock $stock,
 	) {}
 
 	public function register(): void {
@@ -414,17 +418,23 @@ final class CampaignEditor {
 					if ( $sectionId <= 0 ) {
 						throw new \RuntimeException( 'Campaign item section reference did not resolve.' );
 					}
-					$productInput[] = [
+					$itemInput = [
 						'saleable_id'    => $product['saleable_id'],
 						'section_id'     => $sectionId,
 						'campaign_price' => $product['campaign_price'],
-						'campaign_limit' => $product['campaign_limit'],
 						'campaign_copy'  => $product['campaign_copy'],
 						'status'         => $product['status'],
 						'display_order'  => $product['display_order'],
 					];
+					// An absent quota field preserves the stored remaining
+					// quantity. Only an explicit merchant edit may overwrite it,
+					// so a general Campaign save never resets concurrent sales.
+					if ( array_key_exists( 'remaining_quantity', $product ) ) {
+						$itemInput['remaining_quantity'] = $product['remaining_quantity'];
+					}
+					$productInput[] = $itemInput;
 				}
-				$this->campaignProductService->replace( $campaignId, $productInput, false );
+				$this->campaignProductService->replace( $campaignId, $productInput, false, true );
 			} elseif ( null !== $sectionDesign ) {
 				foreach ( $this->sections->forCampaign( $campaignId ) as $index => $existingSection ) {
 					$clientKey = 'section-' . $existingSection->id;
@@ -510,7 +520,6 @@ final class CampaignEditor {
 			}
 		}
 		$fallbackKey = $sectionState[0]['clientKey'];
-		$soldByProduct = $this->stock->soldByCampaign( $campaignId );
 		$productState = [];
 		foreach ( $this->campaignProducts->forCampaign( $campaignId ) as $row ) {
 			$product = $this->products->get( $row->saleableId() );
@@ -532,9 +541,8 @@ final class CampaignEditor {
 				'wooPriceHtml' => wc_price( (float) $product->get_price( 'edit' ) ),
 				'stockHtml' => wc_get_stock_html( $product ),
 				'campaignPrice' => wc_format_localized_price( rtrim( rtrim( wc_format_decimal( $row->campaignPrice, false ), '0' ), '.' ) ),
-				'campaignLimit' => $row->campaignLimit,
-				'soldQuantity' => (int) ( $soldByProduct[ $row->id ] ?? 0 ),
-				'remaining' => $row->campaignLimit > 0 ? max( 0, $row->campaignLimit - (int) ( $soldByProduct[ $row->id ] ?? 0 ) ) : null,
+				'remainingQuantity' => null === $row->remainingQuantity ? null : (string) $row->remainingQuantity,
+				'quotaReviewRequired' => $row->quotaReviewRequired,
 				'campaignCopy' => $row->campaignCopy,
 				'status' => $row->status,
 				'displayOrder' => $row->displayOrder,
@@ -545,6 +553,7 @@ final class CampaignEditor {
 			'ajaxUrl' => admin_url( 'admin-ajax.php' ),
 			'nonce' => wp_create_nonce( self::AJAX_NONCE_ACTION ),
 			'campaignId' => $campaignId,
+			'remainingQuantityMax' => (string) self::MAX_REMAINING_QUANTITY,
 			'sections' => $sectionState,
 			'products' => $productState,
 			'layouts' => [
@@ -572,12 +581,16 @@ final class CampaignEditor {
 				'productLayout' => __( 'Product layout', 'now-campaign-storefronts' ),
 				'productLayoutHelp' => __( 'The layout applies to the entire section to keep its presentation consistent.', 'now-campaign-storefronts' ),
 				'products' => __( 'Products', 'now-campaign-storefronts' ),
-				'productAuthorityHelp' => __( 'Campaign items store only campaign price, campaign limit, campaign copy, and display status. WooCommerce remains authoritative for name, image, and stock.', 'now-campaign-storefronts' ),
-				'campaignLimit' => __( 'Campaign limit', 'now-campaign-storefronts' ),
+				'productAuthorityHelp' => __( 'Campaign items store only campaign price, remaining quantity, campaign copy, and display status. WooCommerce remains authoritative for name, image, and stock.', 'now-campaign-storefronts' ),
+				'remainingQuantity' => __( 'Remaining quantity', 'now-campaign-storefronts' ),
+				'remainingQuantityHelp' => __( 'Units this Campaign can still sell. Leave empty for no Campaign limit; enter 0 to mark it sold out. WooCommerce stock still applies.', 'now-campaign-storefronts' ),
+				'quotaReviewWarning' => __( 'This saved number came from the old cumulative sales limit. It is shown for reference only, and Campaign checkout stays blocked for this item until you explicitly confirm the remaining quantity.', 'now-campaign-storefronts' ),
+				'quotaReviewConfirm' => __( 'Confirm this remaining quantity', 'now-campaign-storefronts' ),
+				'invalidRemainingQuantity' => __( 'Remaining quantity must be a whole number of 0 or more, or empty for no Campaign limit. Review the highlighted Campaign item before saving.', 'now-campaign-storefronts' ),
+				/* translators: %s: Campaign product name. */
+				'quotaConfirmationRequired' => __( 'Review and confirm the remaining quantity for "%s" before saving this change.', 'now-campaign-storefronts' ),
 				'campaignPrice' => __( 'Campaign Price', 'now-campaign-storefronts' ),
 				'unlimited' => __( 'Unlimited', 'now-campaign-storefronts' ),
-				'sold' => __( 'Sold', 'now-campaign-storefronts' ),
-				'remaining' => __( 'Remaining', 'now-campaign-storefronts' ),
 				'displayStatus' => __( 'Display status', 'now-campaign-storefronts' ),
 				'visible' => __( 'Visible', 'now-campaign-storefronts' ),
 				'hidden' => __( 'Hidden', 'now-campaign-storefronts' ),
@@ -613,9 +626,6 @@ final class CampaignEditor {
 			'wooPrice' => (float) $product->get_price( 'edit' ),
 			'wooPriceHtml' => wc_price( (float) $product->get_price( 'edit' ) ),
 			'stockHtml' => wc_get_stock_html( $product ),
-			'campaignLimit' => 0,
-			'soldQuantity' => 0,
-			'remaining' => null,
 		];
 	}
 
@@ -764,25 +774,81 @@ final class CampaignEditor {
 	/**
 	 * Sanitize products JSON payload at request boundary.
 	 *
+	 * `remaining_quantity` is optional: an absent key preserves the stored
+	 * quantity, while an explicit null means unlimited and an explicit integer
+	 * is the new remaining quantity. Invalid quantities are rejected before any
+	 * write so a malformed edit never becomes unlimited or a negative number.
+	 *
 	 * @param list<array<string, mixed>> $decoded Rows already validated by decodeJsonRows().
-	 * @return list<array{saleable_id: int, section_key: string, campaign_price: string, campaign_copy: string, status: string, display_order: int}>
+	 * @return list<array{saleable_id: int, section_key: string, campaign_price: string, campaign_copy: string, status: string, display_order: int, remaining_quantity?: int|null}>
 	 */
 	private function sanitizeProductsPayload( array $decoded ): array {
 		$sanitized = [];
 
 		foreach ( $decoded as $position => $item ) {
-			$sanitized[] = [
+			$row = [
 				'saleable_id'    => absint( $item['saleable_id'] ?? 0 ),
 				'section_key'    => sanitize_key( (string) $item['section_key'] ),
 				'campaign_price' => (string) wc_format_decimal( $item['campaign_price'] ?? '' ),
-				'campaign_limit' => absint( $item['campaign_limit'] ?? 0 ),
 				'campaign_copy'  => wp_kses_post( (string) ( $item['campaign_copy'] ?? '' ) ),
 				'status'         => 'paused' === (string) ( $item['status'] ?? 'active' ) ? 'paused' : 'active',
 				'display_order'  => isset( $item['display_order'] ) ? absint( $item['display_order'] ) : (int) $position,
 			];
+
+			if ( array_key_exists( 'remaining_quantity', $item ) ) {
+				$row['remaining_quantity'] = $this->sanitizeRemainingQuantity( $item['remaining_quantity'] );
+			}
+
+			$sanitized[] = $row;
 		}
 
 		return $sanitized;
+	}
+
+	/**
+	 * Validate one submitted Campaign remaining quantity.
+	 *
+	 * Explicit null is unlimited. Numbers must be whole, non-negative, and fit
+	 * the integer quantity domain; anything else (negative, fractional,
+	 * exponent notation, booleans, or out-of-domain values) is rejected.
+	 *
+	 * @param mixed $value Submitted row value.
+	 */
+	private function sanitizeRemainingQuantity( mixed $value ): ?int {
+		if ( null === $value ) {
+			return null;
+		}
+
+		if ( is_int( $value ) ) {
+			$quantity = $value;
+		} elseif ( is_string( $value ) && 1 === preg_match( '/^\d+$/', $value ) ) {
+			$digits = ltrim( $value, '0' );
+			$digits = '' === $digits ? '0' : $digits;
+			$max = (string) self::MAX_REMAINING_QUANTITY;
+			if ( strlen( $digits ) > strlen( $max ) || ( strlen( $digits ) === strlen( $max ) && strcmp( $digits, $max ) > 0 ) ) {
+				$this->invalidRemainingQuantityDie();
+			}
+			$quantity = (int) $digits;
+		} else {
+			$this->invalidRemainingQuantityDie();
+		}
+
+		if ( $quantity < 0 || $quantity > self::MAX_REMAINING_QUANTITY ) {
+			$this->invalidRemainingQuantityDie();
+		}
+
+		return $quantity;
+	}
+
+	/**
+	 * Terminate a save request whose submitted Campaign quantity is invalid.
+	 */
+	private function invalidRemainingQuantityDie(): never {
+		wp_die(
+			esc_html__( 'Remaining quantity must be a whole number of 0 or more, or empty for no Campaign limit. Reload the editor, review the Campaign item, and try again.', 'now-campaign-storefronts' ),
+			esc_html__( 'Invalid Campaign quantity', 'now-campaign-storefronts' ),
+			[ 'response' => 400, 'back_link' => true ]
+		);
 	}
 
 	/**

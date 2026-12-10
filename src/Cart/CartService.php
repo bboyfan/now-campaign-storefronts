@@ -5,6 +5,7 @@ namespace Bboyfan\NowCampaignStorefronts\Cart;
 use Bboyfan\NowCampaignStorefronts\Campaign\CampaignRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
+use Bboyfan\NowCampaignStorefronts\Order\OrderAttribution;
 use Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 
@@ -93,8 +94,54 @@ final class CartService {
 	}
 
 	public function update( string $key, int $quantity ): void {
-		if ( ! WC()->cart->set_quantity( $key, max( 0, $quantity ), true ) ) {
+		$quantity = max( 0, $quantity );
+		$this->assertQuantityAllowed( $key, $quantity );
+		if ( ! WC()->cart->set_quantity( $key, $quantity, true ) ) {
 			throw new \RuntimeException( esc_html__( 'Unable to update the cart item.', 'now-campaign-storefronts' ) );
+		}
+	}
+
+	/**
+	 * Reject a Campaign quantity increase above the published remaining quota.
+	 *
+	 * Reductions and removals stay allowed so a cart that went stale after a
+	 * concurrent checkout can always be brought back into range. No quota is
+	 * reserved here; the checkout transaction owns the final decision.
+	 */
+	private function assertQuantityAllowed( string $key, int $quantity ): void {
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return;
+		}
+		$cartItems = WC()->cart->get_cart();
+		$cartItem  = $cartItems[ $key ] ?? null;
+		if ( ! is_array( $cartItem ) || empty( $cartItem[ OrderAttribution::CAMPAIGN_PRODUCT_ID ] ) ) {
+			return;
+		}
+		$currentQuantity = max( 0, (int) ( $cartItem['quantity'] ?? 0 ) );
+		if ( $quantity <= $currentQuantity ) {
+			return;
+		}
+		$campaignProduct = $this->resolver->resolveFromCartItem( $cartItem );
+		if ( ! $campaignProduct ) {
+			throw new \RuntimeException( esc_html__( 'This campaign item is no longer available at its campaign terms.', 'now-campaign-storefronts' ) );
+		}
+		if ( $campaignProduct->quotaReviewRequired ) {
+			throw new \RuntimeException( esc_html__( 'This campaign item is awaiting a quota review and cannot be purchased yet.', 'now-campaign-storefronts' ) );
+		}
+		if ( null === $campaignProduct->remainingQuantity ) {
+			return;
+		}
+		$otherQuantity = 0;
+		foreach ( $cartItems as $cartItemKey => $line ) {
+			if ( $cartItemKey === $key ) {
+				continue;
+			}
+			if ( absint( $line[ OrderAttribution::CAMPAIGN_PRODUCT_ID ] ?? 0 ) === $campaignProduct->id ) {
+				$otherQuantity += max( 0, (int) ( $line['quantity'] ?? 0 ) );
+			}
+		}
+		if ( $otherQuantity + $quantity > $campaignProduct->remainingQuantity ) {
+			throw new \RuntimeException( esc_html__( 'This campaign item has reached its campaign limit.', 'now-campaign-storefronts' ) );
 		}
 	}
 
@@ -151,7 +198,10 @@ final class CartService {
 		if ( ! $product || ! $this->products->isPurchasable( $product ) ) {
 			throw new \RuntimeException( esc_html__( 'This product is not currently purchasable.', 'now-campaign-storefronts' ) );
 		}
-		$remaining = $this->stock->remaining( $item );
+		if ( $item->quotaReviewRequired ) {
+			throw new \RuntimeException( esc_html__( 'This campaign item is awaiting a quota review and cannot be purchased yet.', 'now-campaign-storefronts' ) );
+		}
+		$remaining = $item->remainingQuantity;
 		if ( null !== $remaining && $this->stock->quantityInCart( $campaignProductId ) + $quantity > $remaining ) {
 			throw new \RuntimeException( esc_html__( 'This campaign item has reached its campaign limit.', 'now-campaign-storefronts' ) );
 		}

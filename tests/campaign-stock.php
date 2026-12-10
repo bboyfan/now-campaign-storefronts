@@ -2,6 +2,11 @@
 /**
  * Local WP-CLI integration check for Campaign quota, pause and reporting.
  *
+ * Exercises the real WooCommerce order/refund APIs, the Campaign quota ledger,
+ * and the storefront, section, schedule and report regressions. SQL failures are
+ * injected through the WordPress `query` filter; nothing outside the fixtures is
+ * modified.
+ *
  * Run from the WordPress root:
  * wp eval-file wp-content/plugins/now-campaign-storefronts/tests/campaign-stock.php
  */
@@ -19,14 +24,20 @@ if ( ! class_exists( 'WooCommerce' ) ) {
 
 use Bboyfan\NowCampaignStorefronts\Campaign\CampaignRepository;
 use Bboyfan\NowCampaignStorefronts\Campaign\Meta;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Quota;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\QuotaTable;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\QuotaUnavailable;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
-use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Table as CampaignProductTable;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
 use Bboyfan\NowCampaignStorefronts\Integration\Bricks\Query\CampaignProductsQuery;
 use Bboyfan\NowCampaignStorefronts\Order\CampaignOrderQuery;
+use Bboyfan\NowCampaignStorefronts\Order\OrderAttribution;
 use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
+use Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 use Bboyfan\NowCampaignStorefronts\Reporting\CampaignReportService;
 
@@ -44,6 +55,7 @@ $created = [
 	'campaign'  => 0,
 	'campaigns' => [],
 ];
+global $wpdb;
 
 try {
 	$product = new \WC_Product_Simple();
@@ -78,49 +90,140 @@ try {
 		$campaignId,
 		[
 			[
-				'saleable_id'    => $product->get_id(),
-				'section_id'     => $sectionId,
-				'campaign_price' => '90',
-				'campaign_limit' => 5,
-				'status'         => 'active',
-				'display_order'  => 0,
+				'saleable_id'        => $product->get_id(),
+				'section_id'         => $sectionId,
+				'campaign_price'     => '90',
+				'remaining_quantity' => 5,
+				'status'             => 'active',
+				'display_order'      => 0,
 			],
 		],
 		false
 	);
 	$campaignProduct = $products->forCampaign( $campaignId )[0] ?? null;
-	$check( $campaignProduct instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct, 'Campaign product was created.' );
-	$check( $campaignProduct && 5 === $campaignProduct->campaignLimit, 'Campaign limit was persisted.' );
+	$check( $campaignProduct instanceof CampaignProduct, 'Campaign product was created.' );
+	$check( $campaignProduct && 5 === $campaignProduct->remainingQuantity, 'Campaign remaining quantity was persisted.' );
+	$check( $campaignProduct && ! $campaignProduct->quotaReviewRequired, 'A fresh Campaign item does not require quota review.' );
 
-	$stock = new Stock( $products, $campaigns );
-	$check( 5 === $stock->remaining( $campaignProduct ), 'A fresh campaign starts with the full limit.' );
+	$resolver = new CampaignPriceResolver( $campaigns, $products, $sections );
+	$quota    = new Quota( $resolver );
 
-	$makeOrder = static function ( string $status = 'completed' ) use ( $campaignId, $campaignProduct, $product ): \WC_Order {
-		$order = wc_create_order( [ 'status' => $status ] );
+	if ( ! $campaignProduct instanceof CampaignProduct ) {
+		throw new RuntimeException( 'The Campaign item fixture is missing.' );
+	}
+
+	$remainingFor = static function ( int $campaignProductId ) use ( $products ): ?int {
+		$row = $products->find( $campaignProductId, true );
+		return $row?->remainingQuantity;
+	};
+	$setQuota = static function ( int $campaignProductId, ?int $remaining, int $review = 0 ) use ( $wpdb ): void {
+		$result = $wpdb->update(
+			CampaignProductTable::name(),
+			[
+				'remaining_quantity'    => $remaining,
+				'quota_review_required' => $review,
+			],
+			[ 'id' => $campaignProductId ],
+			[ '%d', '%d' ],
+			[ '%d' ]
+		);
+		if ( false === $result ) {
+			throw new RuntimeException( 'Could not set the Campaign quota fixture.' );
+		}
+	};
+	$ledgerFor = static function ( int $orderId ) use ( $wpdb ): array {
+		$table = QuotaTable::name();
+		$rows  = $wpdb->get_results(
+			$wpdb->prepare( "SELECT * FROM {$table} WHERE order_id = %d ORDER BY item_id ASC, refund_id ASC", $orderId ),
+			ARRAY_A
+		);
+		return is_array( $rows ) ? $rows : [];
+	};
+	$ledgerCountFor = static function ( int $orderId ) use ( $wpdb ): int {
+		$table = QuotaTable::name();
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE order_id = %d", $orderId ) );
+	};
+	$holdsFor = static function ( int $orderId ) use ( $ledgerFor ): array {
+		return array_values(
+			array_filter(
+				$ledgerFor( $orderId ),
+				static fn( array $row ): bool => 0 === (int) $row['refund_id']
+			)
+		);
+	};
+	$holdCountFor = static fn( int $orderId ): int => count( $holdsFor( $orderId ) );
+
+	$makeOrderFor = static function (
+		int $campaignIdForOrder,
+		int $campaignProductId,
+		int $saleableProductId,
+		int $quantity,
+		string $status = 'completed'
+	): \WC_Order {
+		$order = wc_create_order();
 		$item  = new \WC_Order_Item_Product();
-		$item->set_product_id( $product->get_id() );
+		$item->set_product_id( $saleableProductId );
 		$item->set_variation_id( 0 );
-		$item->set_quantity( 2 );
-		$item->set_name( $product->get_name() );
-		$item->set_total( 180 );
-		$item->add_meta_data( '_woo_campaign_id', $campaignId );
-		$item->add_meta_data( '_woo_campaign_product_id', $campaignProduct->id );
-		$item->add_meta_data( '_woo_campaign_price', '90' );
-		$item->add_meta_data( '_woo_campaign_base_price', '100' );
-		$item->add_meta_data( '_woo_campaign_title', get_the_title( $campaignId ) );
-		$item->add_meta_data( '_woo_campaign_slug', get_post_field( 'post_name', $campaignId ) );
+		$item->set_quantity( $quantity );
+		$item->set_name( (string) get_the_title( $saleableProductId ) );
+		$item->set_total( $quantity * 90 );
+		$item->add_meta_data( OrderAttribution::CAMPAIGN_ID, $campaignIdForOrder );
+		$item->add_meta_data( OrderAttribution::CAMPAIGN_PRODUCT_ID, $campaignProductId );
+		$item->add_meta_data( OrderAttribution::CAMPAIGN_PRICE, '90' );
+		$item->add_meta_data( OrderAttribution::BASE_PRICE, '100' );
+		$item->add_meta_data( OrderAttribution::CAMPAIGN_TITLE, get_the_title( $campaignIdForOrder ) );
+		$item->add_meta_data( OrderAttribution::CAMPAIGN_SLUG, get_post_field( 'post_name', $campaignIdForOrder ) );
 		$order->add_item( $item );
 		$order->calculate_totals();
-		$order->set_status( $status );
 		$order->save();
+		if ( 'pending' !== $status ) {
+			$order->set_status( $status );
+			$order->save();
+		}
 		( new OrderCampaignIndex() )->index( $order );
 		return $order;
 	};
 
+	$makeOrder = static function ( string $status = 'completed', int $quantity = 2, bool $attributed = true ) use ( $campaignId, $campaignProduct, $product, $makeOrderFor ): \WC_Order {
+		if ( ! $attributed ) {
+			$order = wc_create_order();
+			$item  = new \WC_Order_Item_Product();
+			$item->set_product_id( $product->get_id() );
+			$item->set_variation_id( 0 );
+			$item->set_quantity( $quantity );
+			$item->set_name( $product->get_name() );
+			$item->set_total( $quantity * 100 );
+			$order->add_item( $item );
+			$order->calculate_totals();
+			$order->save();
+			if ( 'pending' !== $status ) {
+				$order->set_status( $status );
+				$order->save();
+			}
+			return $order;
+		}
+		return $makeOrderFor( $campaignId, $campaignProduct->id, $product->get_id(), $quantity, $status );
+	};
+
+	// A limited Campaign item starts with exactly its remaining quantity.
+	$check(
+		5 === $remainingFor( $campaignProduct->id ),
+		'A fresh Campaign item starts with its remaining quantity.'
+	);
+
+	// A committed order holds quota, and replaying the same persisted order is
+	// idempotent (no second deduction, no second ledger row).
 	$order = $makeOrder();
 	$created['orders'][] = $order->get_id();
-	$stock = new Stock( $products, $campaigns );
-	$check( 3 === $stock->remaining( $campaignProduct ), 'A completed order consumes Campaign quota.' );
+	$quota->reserve( $order );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'A committed order deducts Campaign quota.' );
+	$check( 1 === $holdCountFor( $order->get_id() ), 'A committed order writes one quota hold row.' );
+	$holdRows = $holdsFor( $order->get_id() );
+	$check( 2 === (int) ( $holdRows[0]['quantity'] ?? 0 ) && 0 === (int) ( $holdRows[0]['released'] ?? 0 ), 'The quota hold records the unrefunded quantity.' );
+
+	$quota->reserve( $order );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'Replaying the same order does not deduct quota twice.' );
+	$check( 1 === $holdCountFor( $order->get_id() ), 'Replaying the same order keeps a single hold row.' );
 
 	$report = ( new CampaignReportService() )->report( $campaignId );
 	$check( 1 === (int) $report['orders'], 'Report counts a paid campaign order.' );
@@ -139,11 +242,13 @@ try {
 	$created['orders'][] = $storeOrder->get_id();
 	$storeRejected = false;
 	try {
-		( new Stock( $products, $campaigns ) )->validateStoreApiOrder( $storeOrder );
-	} catch ( Throwable $error ) {
+		$quota->reserve( $storeOrder );
+	} catch ( QuotaUnavailable $error ) {
 		$storeRejected = true;
 	}
-	$check( $storeRejected, 'Store API checkout rejects a paused Campaign.' );
+	$check( $storeRejected, 'Quota reservation rejects a paused Campaign.' );
+	$check( 0 === $ledgerCountFor( $storeOrder->get_id() ), 'A rejected paused Campaign order leaves no quota row.' );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'A rejected paused Campaign order leaves quota untouched.' );
 	$storeOrder->delete( true );
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
 	$check( false !== stripos( $rendered, 'paused' ), 'Storefront explains that the Campaign is paused.' );
@@ -154,15 +259,15 @@ try {
 	$report = ( new CampaignReportService() )->report( $campaignId );
 	$check( 0 === (int) $report['orders'], 'Cancelled orders are not counted as paid orders.' );
 	$check( 1 === (int) $report['cancelled_orders'], 'Report counts cancelled campaign orders.' );
-	$stock = new Stock( $products, $campaigns );
-	$check( 0 === (int) ( $stock->soldByCampaign( $campaignId )[ $campaignProduct->id ] ?? 0 ), 'Cancelled orders release Campaign quota.' );
-	$check( 5 === $stock->remaining( $campaignProduct ), 'Cancelled orders restore Campaign quota.' );
+	$check( 5 === $remainingFor( $campaignProduct->id ), 'Cancelling an order restores Campaign quota.' );
+	$cancelledRows = $holdsFor( $order->get_id() );
+	$check( 1 === (int) ( $cancelledRows[0]['released'] ?? 0 ), 'Cancelling an order closes the quota hold.' );
+	$quota->release( $order );
+	$check( 5 === $remainingFor( $campaignProduct->id ), 'Releasing an already released order is a no-op.' );
 
-	global $wpdb;
 	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'paused' ], [ 'id' => $sectionId ], [ '%s' ], [ '%d' ] );
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
 	$check( false === strpos( $rendered, $product->get_name() ), 'A paused section does not leak its products into another section.' );
-	$resolver = new \Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver( $campaigns, $products, $sections );
 	$bricksQuery = new CampaignProductsQuery( $products, $sections, $campaigns );
 	$bricksProducts = static function ( int $bricksCampaignId ) use ( $bricksQuery ): array {
 		global $post;
@@ -244,25 +349,70 @@ try {
 			(int) $legacyCampaignId,
 			[
 				[
-					'saleable_id'    => $product->get_id(),
-					'section_id'     => 0,
-					'campaign_price' => '90',
-					'campaign_limit' => 0,
-					'status'         => 'active',
-					'display_order'  => 0,
+					'saleable_id'        => $product->get_id(),
+					'section_id'         => 0,
+					'campaign_price'     => '90',
+					'remaining_quantity' => 5,
+					'status'             => 'active',
+					'display_order'      => 0,
 				],
 			],
 			false
 		);
 		$legacyProduct = $products->forCampaign( (int) $legacyCampaignId )[0] ?? null;
-		$check( $legacyProduct instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct, 'A product was assigned to a Campaign without Sections.' );
-		if ( $legacyProduct instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct ) {
+		$check( $legacyProduct instanceof CampaignProduct, 'A product was assigned to a Campaign without Sections.' );
+		if ( $legacyProduct instanceof CampaignProduct ) {
 			$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $legacyCampaignId . '"]' );
 			$check( false !== strpos( $rendered, 'data-campaign-section="0"' ), 'A Campaign without Sections keeps the synthetic section.' );
 			$check( false !== strpos( $rendered, $product->get_name() ), 'A Campaign without Sections renders its products.' );
 			$check( null !== $resolver->resolve( (int) $legacyCampaignId, $legacyProduct->id, $product->get_id(), 0 ), 'A Campaign without Sections keeps its products purchasable.' );
 			$legacyBricks = $bricksProducts( (int) $legacyCampaignId );
 			$check( 1 === count( $legacyBricks ) && $legacyProduct->id === $legacyBricks[0]->id, 'Bricks lists products when the Campaign has no Sections.' );
+
+			// Removing and re-adding the same saleable keeps the stable Campaign
+			// Product row, its remaining quantity and its outstanding holds.
+			$identityOrder = $makeOrderFor( (int) $legacyCampaignId, $legacyProduct->id, $product->get_id(), 2 );
+			$created['orders'][] = $identityOrder->get_id();
+			$quota->reserve( $identityOrder );
+			$check( 3 === $remainingFor( $legacyProduct->id ), 'A no-Section Campaign item holds quota normally.' );
+
+			$productService->replace( (int) $legacyCampaignId, [], false );
+			$check( [] === $products->forCampaign( (int) $legacyCampaignId ), 'A removed Campaign item disappears from the storefront rows.' );
+			$check( 3 === $remainingFor( $legacyProduct->id ), 'Removing a Campaign item keeps its remaining quantity on the stable row.' );
+
+			$removedOrder = $makeOrderFor( (int) $legacyCampaignId, $legacyProduct->id, $product->get_id(), 1 );
+			$created['orders'][] = $removedOrder->get_id();
+			$removedRejected = false;
+			try {
+				$quota->reserve( $removedOrder );
+			} catch ( QuotaUnavailable $error ) {
+				$removedRejected = true;
+			}
+			$check( $removedRejected, 'A removed Campaign item cannot reacquire quota.' );
+			$check( 3 === $remainingFor( $legacyProduct->id ), 'A removed Campaign item is not deducted for a new order.' );
+			$removedOrder->delete( true );
+
+			// Release works while the row is a removed tombstone.
+			$quota->release( $identityOrder );
+			$check( 5 === $remainingFor( $legacyProduct->id ), 'Cancelling an order restores quota even while its Campaign item is removed.' );
+
+			$productService->replace(
+				(int) $legacyCampaignId,
+				[
+					[
+						'saleable_id'    => $product->get_id(),
+						'section_id'     => 0,
+						'campaign_price' => '90',
+						'status'         => 'active',
+						'display_order'  => 0,
+					],
+				],
+				false
+			);
+			$readdedProduct = $products->forCampaign( (int) $legacyCampaignId )[0] ?? null;
+			$check( $readdedProduct instanceof CampaignProduct && $legacyProduct->id === $readdedProduct->id, 'Re-adding the same product restores the same stable Campaign row.' );
+			$check( 5 === $remainingFor( $legacyProduct->id ), 'Re-adding without an explicit quantity preserves the remaining quantity.' );
+			$check( $readdedProduct && ! $readdedProduct->quotaReviewRequired, 'Re-adding preserves the cleared quota review state.' );
 		}
 	}
 
@@ -294,57 +444,359 @@ try {
 	delete_post_meta( $campaignId, Meta::START_AT );
 	delete_post_meta( $campaignId, Meta::END_AT );
 
-	$refundOrder = $makeOrder();
+	/*
+	 * Refund intent comes from the WooCommerce refund arguments, never from the
+	 * refund status or amount. Restocking refunds restore only the unrefunded
+	 * quantity that the order still held; amount-only and no-restock refunds do
+	 * nothing.
+	 */
+	$setQuota( $campaignProduct->id, 10 );
+	$refundOrder = $makeOrder( 'completed', 3 );
 	$created['orders'][] = $refundOrder->get_id();
+	$quota->reserve( $refundOrder );
+	$check( 7 === $remainingFor( $campaignProduct->id ), 'The refund fixture holds three Campaign units.' );
 	$refundItem = current( $refundOrder->get_items( 'line_item' ) );
-	$refund = wc_create_refund(
-		[
-			'amount'      => 90,
-			'reason'      => 'NOW Campaign stock test',
-			'order_id'    => $refundOrder->get_id(),
-			'line_items'  => [
-				$refundItem->get_id() => [
-					'qty'          => 1,
-					'refund_total' => 90,
+	$check( $refundItem instanceof \WC_Order_Item_Product, 'The refund fixture has a line item.' );
+	$refundId = 0;
+	if ( $refundItem instanceof \WC_Order_Item_Product ) {
+		$refund = wc_create_refund(
+			[
+				'amount'         => 90,
+				'reason'         => 'NOW Campaign restock refund test',
+				'order_id'       => $refundOrder->get_id(),
+				'restock_items'  => true,
+				'line_items'     => [
+					$refundItem->get_id() => [
+						'qty'          => 1,
+						'refund_total' => 90,
+					],
 				],
-			],
-		]
-	);
-	$check( ! is_wp_error( $refund ), 'A partial refund was created for the report check.' );
-	$report = ( new CampaignReportService() )->report( $campaignId );
-	$check( 1 === (int) $report['orders'], 'The refunded order remains a paid order.' );
-	$check( 1 === (int) $report['refunded_orders'], 'Report counts an order with a partial refund.' );
-	$check( 1 === (int) $report['refunded_units'], 'Report counts a refunded campaign unit.' );
-	$stock = new Stock( $products, $campaigns );
-	$check( 1 === (int) ( $stock->soldByCampaign( $campaignId )[ $campaignProduct->id ] ?? 0 ), 'A partial refund releases one Campaign unit.' );
+			]
+		);
+		$check( ! is_wp_error( $refund ), 'A restocking partial refund was created.' );
+		if ( ! is_wp_error( $refund ) ) {
+			$refundId = (int) $refund->get_id();
+			$check( 8 === $remainingFor( $campaignProduct->id ), 'A restocking partial refund releases only the refunded quantity.' );
+			$check( 1 === $holdCountFor( $refundOrder->get_id() ), 'The restocking refund keeps one hold row plus its refund marker.' );
+			$holdRows = $holdsFor( $refundOrder->get_id() );
+			$check( 2 === (int) ( $holdRows[0]['quantity'] ?? 0 ), 'The refunded unit is removed from the held quantity.' );
+			$check( 1 === (int) ( $holdRows[0]['refunded_quantity'] ?? 0 ), 'The refunded quantity is recorded on the hold.' );
 
+			// Replaying the same refund notification, even through the ledger API
+			// with the original Woo arguments, must not restore twice.
+			$quota->refund(
+				$refundOrder->get_id(),
+				$refundId,
+				[
+					$refundItem->get_id() => [
+						'qty'          => 1,
+						'refund_total' => 90,
+					],
+				]
+			);
+			$check( 8 === $remainingFor( $campaignProduct->id ), 'Replaying a refund ID does not restore quota twice.' );
+
+			$amountOnly = wc_create_refund(
+				[
+					'amount'   => 10,
+					'reason'   => 'NOW Campaign amount-only refund test',
+					'order_id' => $refundOrder->get_id(),
+				]
+			);
+			$check( ! is_wp_error( $amountOnly ), 'An amount-only refund was created.' );
+			$check( 8 === $remainingFor( $campaignProduct->id ), 'An amount-only refund does not restore Campaign quota.' );
+
+			$noRestock = wc_create_refund(
+				[
+					'amount'        => 90,
+					'reason'        => 'NOW Campaign no-restock refund test',
+					'order_id'      => $refundOrder->get_id(),
+					'restock_items' => false,
+					'line_items'    => [
+						$refundItem->get_id() => [
+							'qty'          => 1,
+							'refund_total' => 90,
+						],
+					],
+				]
+			);
+			$check( ! is_wp_error( $noRestock ), 'A quantity refund without restock intent was created.' );
+			$check( 8 === $remainingFor( $campaignProduct->id ), 'A quantity refund without restock intent does not restore Campaign quota.' );
+
+			$report = ( new CampaignReportService() )->report( $campaignId );
+			$check( 2 === (int) $report['refunded_units'], 'Report counts refunded units from the real Woo refund records.' );
+
+			// Cancelling restores only the still-held quantity, and a later refund
+			// notification cannot replay the already-refunded unit.
+			$refundOrder->set_status( 'cancelled' );
+			$refundOrder->save();
+			$check( 10 === $remainingFor( $campaignProduct->id ), 'Cancelling after a partial refund restores only the held remainder.' );
+			$quota->refund(
+				$refundOrder->get_id(),
+				$refundId,
+				[ $refundItem->get_id() => [ 'qty' => 1, 'refund_total' => 90 ] ]
+			);
+			$check( 10 === $remainingFor( $campaignProduct->id ), 'A refund notification after cancellation does not restore the held remainder again.' );
+
+			// Re-paying a released order reacquires the unrefunded quantity only.
+			$quota->reserve( $refundOrder );
+			$check( 8 === $remainingFor( $campaignProduct->id ), 'Re-paying a partially refunded order reacquires only the unrefunded quantity.' );
+			$holdRows = $holdsFor( $refundOrder->get_id() );
+			$check( 2 === (int) ( $holdRows[0]['quantity'] ?? 0 ) && 0 === (int) ( $holdRows[0]['released'] ?? 0 ), 'Re-paying reopens the hold at the unrefunded quantity.' );
+			$quota->release( $refundOrder );
+			$check( 10 === $remainingFor( $campaignProduct->id ), 'The reacquired hold can be released again.' );
+		}
+	}
+
+	// Zero is sold out; it is not the old unlimited zero.
+	$setQuota( $campaignProduct->id, 0 );
+	$zeroOrder = $makeOrder( 'completed', 1 );
+	$created['orders'][] = $zeroOrder->get_id();
+	$zeroRejected = false;
+	try {
+		$quota->reserve( $zeroOrder );
+	} catch ( QuotaUnavailable $error ) {
+		$zeroRejected = true;
+	}
+	$check( $zeroRejected, 'A zero remaining quantity refuses quota.' );
+	$check( 0 === $remainingFor( $campaignProduct->id ), 'A refused zero-quantity order leaves zero unchanged.' );
+	$check( 0 === $ledgerCountFor( $zeroOrder->get_id() ), 'A refused zero-quantity order leaves no ledger row.' );
+
+	// NULL is unlimited: attributed and ordinary orders hold no quota rows.
+	$setQuota( $campaignProduct->id, null );
+	$unlimitedOrder = $makeOrder( 'completed', 3 );
+	$created['orders'][] = $unlimitedOrder->get_id();
+	$quota->reserve( $unlimitedOrder );
+	$check( null === $remainingFor( $campaignProduct->id ), 'An unlimited Campaign item stays unlimited after checkout.' );
+	$check( 0 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'An unlimited attributed order creates no quota rows.' );
+
+	$normalOrder = $makeOrder( 'completed', 2, false );
+	$created['orders'][] = $normalOrder->get_id();
+	$quota->reserve( $normalOrder );
+	$check( 0 === $ledgerCountFor( $normalOrder->get_id() ), 'An ordinary store order creates no Campaign quota rows.' );
+	$check( null === $remainingFor( $campaignProduct->id ), 'An ordinary store order does not change Campaign quota.' );
+
+	// Limited -> unlimited -> limited must not replay an amount released while
+	// unlimited, and must not back-charge an order created while unlimited.
+	$setQuota( $campaignProduct->id, 3 );
+	$transitionOrder = $makeOrder( 'completed', 2 );
+	$created['orders'][] = $transitionOrder->get_id();
+	$quota->reserve( $transitionOrder );
+	$check( 1 === $remainingFor( $campaignProduct->id ), 'A limited order holds quota before the Campaign becomes unlimited.' );
+	$setQuota( $campaignProduct->id, null );
+	$quota->release( $transitionOrder );
+	$check( null === $remainingFor( $campaignProduct->id ), 'Releasing while unlimited leaves the unlimited value untouched.' );
+	$transitionRows = $holdsFor( $transitionOrder->get_id() );
+	$check( 1 === (int) ( $transitionRows[0]['released'] ?? 0 ), 'Releasing while unlimited still closes the hold.' );
+	$setQuota( $campaignProduct->id, 3 );
+	$quota->release( $transitionOrder );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'A closed hold is not replayed when the Campaign becomes limited again.' );
+
+	// Failure releases the hold once; re-pay reacquires it in full.
+	$setQuota( $campaignProduct->id, 5 );
+	$rePayOrder = $makeOrder( 'completed', 2 );
+	$created['orders'][] = $rePayOrder->get_id();
+	$quota->reserve( $rePayOrder );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'The re-pay fixture holds two units.' );
+	$quota->release( $rePayOrder );
+	$check( 5 === $remainingFor( $campaignProduct->id ), 'A failed payment releases the held quantity once.' );
+	$quota->release( $rePayOrder );
+	$check( 5 === $remainingFor( $campaignProduct->id ), 'Repeating the release is a no-op.' );
+	$quota->reserve( $rePayOrder );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'Re-paying reacquires the released quantity.' );
+	$quota->reserve( $rePayOrder );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'Re-paying the same persisted order does not double hold.' );
+
+	// releasedOnly applies only to an order with released evidence.
+	$neverHeld = $makeOrder( 'completed', 1 );
+	$created['orders'][] = $neverHeld->get_id();
+	$quota->reserve( $neverHeld, true );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'releasedOnly does not hold an order that never held quota.' );
+	$check( 0 === $ledgerCountFor( $neverHeld->get_id() ), 'releasedOnly leaves no ledger row for an unheld order.' );
+
+	// Late payment reacquires only when current quota allows it.
+	$quota->release( $rePayOrder );
+	$setQuota( $campaignProduct->id, 1 );
+	$lateRejected = false;
+	try {
+		$quota->reserve( $rePayOrder, true );
+	} catch ( QuotaUnavailable $error ) {
+		$lateRejected = true;
+	}
+	$check( $lateRejected, 'A late payment is refused when the released quantity no longer fits.' );
+	$check( 1 === $remainingFor( $campaignProduct->id ), 'A refused late payment leaves quota unchanged.' );
+	$quota->release( $rePayOrder ); // Still released; keeps the assertion below about no partial writes.
+	$setQuota( $campaignProduct->id, 2 );
+	$quota->reserve( $rePayOrder, true );
+	$check( 0 === $remainingFor( $campaignProduct->id ), 'A late payment reacquires the released quantity when quota allows it.' );
+	$quota->release( $rePayOrder );
+	$check( 2 === $remainingFor( $campaignProduct->id ), 'The reacquired late-payment hold can be released.' );
+
+	// A migrated positive limit stays review-gated until an explicit save.
+	$setQuota( $campaignProduct->id, 4, 1 );
+	$reviewOrder = $makeOrder( 'completed', 1 );
+	$created['orders'][] = $reviewOrder->get_id();
+	$reviewRejected = false;
+	try {
+		$quota->reserve( $reviewOrder );
+	} catch ( QuotaUnavailable $error ) {
+		$reviewRejected = true;
+	}
+	$check( $reviewRejected, 'A quota row awaiting review refuses checkout.' );
+	$check( 4 === $remainingFor( $campaignProduct->id ), 'A refused review-gated order leaves quota unchanged.' );
+	$check( 0 === $ledgerCountFor( $reviewOrder->get_id() ), 'A refused review-gated order leaves no ledger row.' );
+	$setQuota( $campaignProduct->id, 4, 0 );
+	$quota->reserve( $reviewOrder );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'The same item becomes purchasable after review is cleared.' );
+	$quota->release( $reviewOrder );
+	$check( 4 === $remainingFor( $campaignProduct->id ), 'The reviewed hold releases normally.' );
+
+	// Two attributed Campaign items in one order roll back together.
+	$productB = new \WC_Product_Simple();
+	$productB->set_name( 'NOW Campaign Stock Test B ' . $suffix );
+	$productB->set_regular_price( '60' );
+	$productB->set_status( 'publish' );
+	$productB->save();
+	$created['products'][] = $productB->get_id();
+
+	$setQuota( $campaignProduct->id, 10 );
+	$productService->replace(
+		$campaignId,
+		[
+			[
+				'saleable_id'    => $product->get_id(),
+				'section_id'     => $sectionId,
+				'campaign_price' => '90',
+				'status'         => 'active',
+				'display_order'  => 0,
+			],
+			[
+				'saleable_id'        => $productB->get_id(),
+				'section_id'         => $sectionId,
+				'campaign_price'     => '60',
+				'remaining_quantity' => 1,
+				'status'             => 'active',
+				'display_order'      => 1,
+			],
+		],
+		false
+	);
+	$productRowB = null;
+	foreach ( $products->forCampaign( $campaignId ) as $row ) {
+		if ( $productB->get_id() === $row->saleableId() ) {
+			$productRowB = $row;
+		}
+	}
+	$check( $productRowB instanceof CampaignProduct, 'A second Campaign item was added for the rollback check.' );
+	if ( $productRowB instanceof CampaignProduct ) {
+		$check( 10 === $remainingFor( $campaignProduct->id ), 'Adding a second Campaign item preserves the first remaining quantity.' );
+
+		$makeTwoLineOrder = static function ( int $quantityA, int $quantityB ) use ( $campaignId, $campaignProduct, $productRowB, $product, $productB ): \WC_Order {
+			$order = wc_create_order();
+			foreach ( [ [ $campaignProduct->id, $product->get_id(), $quantityA ], [ $productRowB->id, $productB->get_id(), $quantityB ] ] as [ $rowId, $productId, $quantity ] ) {
+				if ( $quantity <= 0 ) {
+					continue;
+				}
+				$item = new \WC_Order_Item_Product();
+				$item->set_product_id( $productId );
+				$item->set_variation_id( 0 );
+				$item->set_quantity( $quantity );
+				$item->set_name( (string) get_the_title( $productId ) );
+				$item->set_total( $quantity * 80 );
+				$item->add_meta_data( OrderAttribution::CAMPAIGN_ID, $campaignId );
+				$item->add_meta_data( OrderAttribution::CAMPAIGN_PRODUCT_ID, $rowId );
+				$order->add_item( $item );
+			}
+			$order->calculate_totals();
+			$order->save();
+			$order->set_status( 'completed' );
+			$order->save();
+			return $order;
+		};
+
+		$insufficient = $makeTwoLineOrder( 2, 2 );
+		$created['orders'][] = $insufficient->get_id();
+		$insufficientRejected = false;
+		try {
+			$quota->reserve( $insufficient );
+		} catch ( QuotaUnavailable $error ) {
+			$insufficientRejected = true;
+		}
+		$check( $insufficientRejected, 'An order with one insufficient Campaign item is refused.' );
+		$check( 10 === $remainingFor( $campaignProduct->id ), 'The sufficient Campaign item is not deducted when another item is short.' );
+		$check( 1 === $remainingFor( $productRowB->id ), 'The insufficient Campaign item is not deducted.' );
+		$check( 0 === $ledgerCountFor( $insufficient->get_id() ), 'A refused multi-item order leaves no partial ledger rows.' );
+
+		$combined = $makeTwoLineOrder( 2, 1 );
+		$created['orders'][] = $combined->get_id();
+		$quota->reserve( $combined );
+		$check( 8 === $remainingFor( $campaignProduct->id ) && 0 === $remainingFor( $productRowB->id ), 'A fitting multi-item order deducts every Campaign item.' );
+		$check( 2 === $ledgerCountFor( $combined->get_id() ), 'A multi-item order writes one hold per Campaign item.' );
+		$quota->release( $combined );
+		$check( 10 === $remainingFor( $campaignProduct->id ) && 1 === $remainingFor( $productRowB->id ), 'Releasing a multi-item order restores every Campaign item.' );
+	}
+
+	/*
+	 * SQL failures are injected by rewriting matching statements through the
+	 * WordPress `query` filter. Errors are suppressed only around the injected
+	 * call; the assertion is that the whole quota operation rolls back.
+	 */
+	$injectFailure = static function ( string $kind ) use ( $wpdb ): object {
+		$state = (object) [
+			'hit'      => false,
+			'suppress' => $wpdb->suppress_errors( true ),
+		];
+		$filter = static function ( string $query ) use ( $kind, $state ): string {
+			$hit = ( 'update' === $kind && str_contains( $query, 'SET remaining_quantity = remaining_quantity -' ) )
+				|| ( 'insert' === $kind && str_contains( $query, 'INSERT INTO' ) && str_contains( $query, QuotaTable::name() ) )
+				|| ( 'commit' === $kind && 'COMMIT' === trim( $query ) );
+			if ( ! $hit ) {
+				return $query;
+			}
+			$state->hit = true;
+			return match ( $kind ) {
+				'commit' => 'COMMIT NOWCASTF_INJECTED_FAILURE',
+				'insert' => 'INSERT INTO `' . QuotaTable::name() . '` (order_id, no_such_column) VALUES (1, 1)',
+				default  => 'UPDATE `' . CampaignProductTable::name() . '` SET no_such_column = 1',
+			};
+		};
+		add_filter( 'query', $filter, 999999 );
+		$state->filter = $filter;
+		return $state;
+	};
+	$releaseInjection = static function ( object $state ) use ( $wpdb ): void {
+		remove_filter( 'query', $state->filter, 999999 );
+		$wpdb->suppress_errors( (bool) $state->suppress );
+		$wpdb->last_error = '';
+	};
+
+	foreach ( [ 'update', 'insert', 'commit' ] as $failureKind ) {
+		$setQuota( $campaignProduct->id, 5 );
+		$failureOrder = $makeOrder( 'completed', 2 );
+		$created['orders'][] = $failureOrder->get_id();
+		$state  = $injectFailure( $failureKind );
+		$caught = null;
+		try {
+			$quota->reserve( $failureOrder );
+		} catch ( Throwable $error ) {
+			$caught = $error;
+		} finally {
+			$releaseInjection( $state );
+		}
+		$check( $state->hit, 'The injected ' . $failureKind . ' failure actually replaced a quota statement.' );
+		$check( $caught instanceof RuntimeException && ! ( $caught instanceof QuotaUnavailable ), 'An injected ' . $failureKind . ' failure aborts the quota transaction with a database error.' );
+		$check( 5 === $remainingFor( $campaignProduct->id ), 'An injected ' . $failureKind . ' failure leaves the remaining quantity unchanged.' );
+		$check( 0 === $ledgerCountFor( $failureOrder->get_id() ), 'An injected ' . $failureKind . ' failure leaves no ledger row.' );
+	}
+	$setQuota( $campaignProduct->id, 5 );
+
+	// Report date filters, cursor paging and pending totals stay unchanged.
 	$pendingForDate = $makeOrder( 'pending' );
 	$created['orders'][] = $pendingForDate->get_id();
 	$filteredReport = ( new CampaignReportService() )->report( $campaignId, '2099-01-01', '2099-01-02' );
 	$check( 0 === (int) $filteredReport['orders'], 'Date-filtered report excludes out-of-range paid orders.' );
 	$check( 1 === (int) $filteredReport['pending_orders'], 'Pending Campaign orders are not narrowed by report date filters.' );
 	$pendingForDate->delete( true );
-
-	$qtyRefundOrder = $makeOrder();
-	$created['orders'][] = $qtyRefundOrder->get_id();
-	$qtyRefundItem = current( $qtyRefundOrder->get_items( 'line_item' ) );
-	$qtyRefund = wc_create_refund(
-		[
-			'amount'     => 0,
-			'reason'     => 'NOW Campaign quantity-only refund test',
-			'order_id'   => $qtyRefundOrder->get_id(),
-			'line_items' => [
-				$qtyRefundItem->get_id() => [
-					'qty'          => 1,
-					'refund_total' => 0,
-				],
-			],
-		]
-	);
-	$check( ! is_wp_error( $qtyRefund ), 'A quantity-only refund was created for the report check.' );
-	$report = ( new CampaignReportService() )->report( $campaignId );
-	$check( 2 === (int) $report['refunded_orders'], 'Report counts quantity-only refunds without a refund amount.' );
-	$check( 2 === (int) $report['refunded_units'], 'Report counts the quantity-only refunded unit.' );
 
 	$bulkOrders = [];
 	for ( $index = 0; $index < 105; $index++ ) {

@@ -18,7 +18,7 @@ NOW Campaign Storefronts is an independent open-source project and is not an off
 ## Features
 
 - Campaign-specific pricing for any WooCommerce product or variation — your catalog prices stay unchanged.
-- Per-campaign product quantity limits with checkout enforcement and remaining quantity display.
+- Per-campaign product remaining-quantity limits with atomic checkout enforcement and sold-out handling.
 - Immediate pause/resume for campaign sales without deleting historical attribution.
 - Mix-and-match bulk quantity discounts based on total campaign items purchased across products and variations.
 - Quick Order, Editorial, and Compact storefront layouts, fully responsive for desktop and mobile.

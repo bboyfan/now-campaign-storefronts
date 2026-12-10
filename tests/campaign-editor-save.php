@@ -31,7 +31,6 @@ use Bboyfan\NowCampaignStorefronts\Campaign\CampaignService;
 use Bboyfan\NowCampaignStorefronts\Campaign\Meta;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
-use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
@@ -71,6 +70,7 @@ $created = [
 	'user'      => 0,
 ];
 $previousUser = get_current_user_id();
+global $wpdb;
 
 try {
 	$adminId = wp_insert_user(
@@ -151,12 +151,12 @@ try {
 		$campaignId,
 		[
 			[
-				'saleable_id'    => $productA->get_id(),
-				'section_id'     => $keepSectionId,
-				'campaign_price' => '90',
-				'campaign_limit' => 5,
-				'status'         => 'active',
-				'display_order'  => 0,
+				'saleable_id'        => $productA->get_id(),
+				'section_id'         => $keepSectionId,
+				'campaign_price'     => '90',
+				'remaining_quantity' => 5,
+				'status'             => 'active',
+				'display_order'      => 0,
 			],
 		],
 		false
@@ -172,8 +172,7 @@ try {
 		$products,
 		$productService,
 		new ProductAdapter(),
-		new CampaignReportService(),
-		new Stock( $products, $campaigns )
+		new CampaignReportService()
 	);
 
 	$sectionsSnapshot = static fn( int $id ): array => array_map(
@@ -181,7 +180,7 @@ try {
 		$sections->forCampaign( $id )
 	);
 	$productsSnapshot = static fn( int $id ): array => array_map(
-		static fn( $product ): array => [ $product->saleableId(), $product->sectionId, (float) $product->campaignPrice, $product->campaignLimit ],
+		static fn( $product ): array => [ $product->saleableId(), $product->sectionId, (float) $product->campaignPrice, $product->remainingQuantity, $product->quotaReviewRequired ],
 		$products->forCampaign( $id )
 	);
 
@@ -260,15 +259,17 @@ try {
 		'status'        => 'active',
 		'display_order' => 0,
 	];
-	$productPayload = static fn( int $saleableId, string $sectionKey, string $price, int $limit, int $order ): array => [
-		'saleable_id'    => $saleableId,
-		'section_key'    => $sectionKey,
-		'campaign_price' => $price,
-		'campaign_limit' => $limit,
-		'campaign_copy'  => '',
-		'status'         => 'active',
-		'display_order'  => $order,
-	];
+	$productPayload = static fn( int $saleableId, string $sectionKey, string $price, int $order, array $extra = [] ): array => array_merge(
+		[
+			'saleable_id'    => $saleableId,
+			'section_key'    => $sectionKey,
+			'campaign_price' => $price,
+			'campaign_copy'  => '',
+			'status'         => 'active',
+			'display_order'  => $order,
+		],
+		$extra
+	);
 
 	$baselineSections = $sectionsSnapshot( $campaignId );
 	$baselineProducts = $productsSnapshot( $campaignId );
@@ -312,7 +313,7 @@ try {
 	}
 
 	$sectionsJson = wp_json_encode( [ $sectionPayload( $keepSectionId, 'section-keep', 'Sections only' ) ] );
-	$productsJson = wp_json_encode( [ $productPayload( $productA->get_id(), 'section-keep', '70', 9, 0 ) ] );
+	$productsJson = wp_json_encode( [ $productPayload( $productA->get_id(), 'section-keep', '70', 0, [ 'remaining_quantity' => 9 ] ) ] );
 
 	$assertRejected( 'A sections-only payload', $attempt( $campaignId, $campaignSlug, [ 'sections_json' => $sectionsJson ] ) );
 	$assertRejected( 'A Campaign-items-only payload', $attempt( $campaignId, $campaignSlug, [ 'products_json' => $productsJson ] ) );
@@ -327,7 +328,7 @@ try {
 			$campaignSlug,
 			[
 				'sections_json' => $sectionsJson,
-				'products_json' => wp_json_encode( [ $productPayload( $productA->get_id(), 'section-missing', '70', 9, 0 ) ] ),
+				'products_json' => wp_json_encode( [ $productPayload( $productA->get_id(), 'section-missing', '70', 0, [ 'remaining_quantity' => 9 ] ) ] ),
 			]
 		)
 	);
@@ -361,7 +362,7 @@ try {
 			$campaignSlug,
 			[
 				'sections_json' => $sectionsJson,
-				'products_json' => wp_json_encode( [ $productPayload( $productA->get_id(), 'section-keep', '70', 9, 0 ), [ 'section_key' => 'section-keep' ] ] ),
+				'products_json' => wp_json_encode( [ $productPayload( $productA->get_id(), 'section-keep', '70', 0, [ 'remaining_quantity' => 9 ] ), [ 'section_key' => 'section-keep' ] ] ),
 			]
 		)
 	);
@@ -427,8 +428,8 @@ try {
 			),
 			'products_json' => wp_json_encode(
 				[
-					$productPayload( $productA->get_id(), 'section-keep', '80', 3, 0 ),
-					$productPayload( $productB->get_id(), 'section-added', '45', 2, 1 ),
+					$productPayload( $productA->get_id(), 'section-keep', '80', 0, [ 'remaining_quantity' => 3 ] ),
+					$productPayload( $productB->get_id(), 'section-added', '45', 1, [ 'remaining_quantity' => 2 ] ),
 				]
 			),
 		]
@@ -451,8 +452,186 @@ try {
 	$check( $keepSectionId === ( $savedProducts[ $productA->get_id() ]->sectionId ?? 0 ), 'An existing Campaign item keeps its submitted section.' );
 	$check( $addedSectionId === ( $savedProducts[ $productB->get_id() ]->sectionId ?? 0 ), 'A new Campaign item lands in its submitted new section.' );
 	$check( 80.0 === (float) ( $savedProducts[ $productA->get_id() ]->campaignPrice ?? 0 ), 'A paired save persists the submitted Campaign Price.' );
-	$check( 3 === (int) ( $savedProducts[ $productA->get_id() ]->campaignLimit ?? 0 ), 'A paired save persists the submitted Campaign limit.' );
+	$check( 3 === (int) ( $savedProducts[ $productA->get_id() ]->remainingQuantity ?? -1 ), 'A paired save persists the explicit Campaign remaining quantity.' );
+	$check( 2 === (int) ( $savedProducts[ $productB->get_id() ]->remainingQuantity ?? -1 ), 'A paired save persists a new Campaign item remaining quantity.' );
+	$check( ! ( $savedProducts[ $productA->get_id() ]->quotaReviewRequired ?? true ), 'An explicit save clears the quota review flag.' );
 	$check( 45.0 === (float) ( $savedProducts[ $productB->get_id() ]->campaignPrice ?? 0 ), 'A paired save persists the second Campaign item price.' );
+
+	$pairedSectionsJson = wp_json_encode(
+		[
+			$sectionPayload( $keepSectionId, 'section-keep', 'Keep section' ),
+			$sectionPayload( $addedSectionId, 'section-added', 'Added section' ),
+		]
+	);
+
+	/*
+	 * A Campaign save only writes a remaining quantity the merchant explicitly
+	 * submitted. An editor loaded before concurrent sales that saves price or
+	 * copy without the quota field must not restore the stale number, and it
+	 * must not clear a pending quota review.
+	 */
+	$productATable = $wpdb->prefix . 'nowcastf_products';
+	$wpdb->update(
+		$productATable,
+		[ 'remaining_quantity' => 1 ],
+		[ 'id' => $savedProducts[ $productA->get_id() ]->id ],
+		[ '%d' ],
+		[ '%d' ]
+	);
+	$result = $attempt(
+		$campaignId,
+		$campaignSlug,
+		[
+			'sections_json' => $pairedSectionsJson,
+			'products_json' => wp_json_encode(
+				[
+					$productPayload( $productA->get_id(), 'section-keep', '75', 0 ),
+					$productPayload( $productB->get_id(), 'section-added', '45', 1 ),
+				]
+			),
+		]
+	);
+	$check( 'redirect' === $result['type'], 'A stale editor save without a quota field succeeds.' );
+	$staleProducts = [];
+	foreach ( $products->forCampaign( $campaignId ) as $staleProduct ) {
+		$staleProducts[ $staleProduct->saleableId() ] = $staleProduct;
+	}
+	$check( 75.0 === (float) ( $staleProducts[ $productA->get_id() ]->campaignPrice ?? 0 ), 'A stale editor save still applies the price.' );
+	$check( 1 === (int) ( $staleProducts[ $productA->get_id() ]->remainingQuantity ?? -1 ), 'An absent quota field preserves a concurrent deduction.' );
+	$check( 2 === (int) ( $staleProducts[ $productB->get_id() ]->remainingQuantity ?? -1 ), 'An absent quota field preserves the other Campaign item.' );
+
+	$wpdb->update(
+		$productATable,
+		[
+			'remaining_quantity'    => 4,
+			'quota_review_required' => 1,
+		],
+		[ 'id' => $savedProducts[ $productA->get_id() ]->id ],
+		[ '%d', '%d' ],
+		[ '%d' ]
+	);
+	$result = $attempt(
+		$campaignId,
+		$campaignSlug,
+		[
+			'sections_json' => $pairedSectionsJson,
+			'products_json' => wp_json_encode(
+				[
+					$productPayload( $productA->get_id(), 'section-keep', '74', 0 ),
+					$productPayload( $productB->get_id(), 'section-added', '45', 1 ),
+				]
+			),
+		]
+	);
+	$check( 'redirect' === $result['type'], 'Saving around a review-gated item without a quota field succeeds.' );
+	$reviewProduct = null;
+	foreach ( $products->forCampaign( $campaignId ) as $candidate ) {
+		if ( $productA->get_id() === $candidate->saleableId() ) {
+			$reviewProduct = $candidate;
+		}
+	}
+	$check( 4 === (int) ( $reviewProduct->remainingQuantity ?? -1 ), 'An absent quota field preserves the migrated remaining quantity.' );
+	$check( (bool) ( $reviewProduct->quotaReviewRequired ?? false ), 'An absent quota field preserves the pending quota review.' );
+
+	$result = $attempt(
+		$campaignId,
+		$campaignSlug,
+		[
+			'sections_json' => $pairedSectionsJson,
+			'products_json' => wp_json_encode(
+				[
+					$productPayload( $productA->get_id(), 'section-keep', '74', 0, [ 'remaining_quantity' => 4 ] ),
+					$productPayload( $productB->get_id(), 'section-added', '45', 1 ),
+				]
+			),
+		]
+	);
+	$check( 'redirect' === $result['type'], 'An explicit quota confirmation succeeds.' );
+	$confirmedProduct = null;
+	foreach ( $products->forCampaign( $campaignId ) as $candidate ) {
+		if ( $productA->get_id() === $candidate->saleableId() ) {
+			$confirmedProduct = $candidate;
+		}
+	}
+	$check( 4 === (int) ( $confirmedProduct->remainingQuantity ?? -1 ), 'An explicit quota confirmation persists the same remaining quantity.' );
+	$check( ! ( $confirmedProduct->quotaReviewRequired ?? true ), 'An explicit quota confirmation clears the review flag.' );
+
+	// NULL means unlimited and 0 means sold out; both round-trip distinctly.
+	$result = $attempt(
+		$campaignId,
+		$campaignSlug,
+		[
+			'sections_json' => $pairedSectionsJson,
+			'products_json' => wp_json_encode(
+				[
+					$productPayload( $productA->get_id(), 'section-keep', '74', 0, [ 'remaining_quantity' => null ] ),
+					$productPayload( $productB->get_id(), 'section-added', '45', 1, [ 'remaining_quantity' => 0 ] ),
+				]
+			),
+		]
+	);
+	$check( 'redirect' === $result['type'], 'An explicit unlimited and sold-out save succeeds.' );
+	$limitProducts = [];
+	foreach ( $products->forCampaign( $campaignId ) as $limitProduct ) {
+		$limitProducts[ $limitProduct->saleableId() ] = $limitProduct;
+	}
+	$limitProductA = $limitProducts[ $productA->get_id() ] ?? null;
+	$limitProductB = $limitProducts[ $productB->get_id() ] ?? null;
+	$check( $limitProductA instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct && null === $limitProductA->remainingQuantity, 'An explicit null persists as unlimited.' );
+	$check( $limitProductB instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct && 0 === $limitProductB->remainingQuantity, 'An explicit zero persists as sold out.' );
+	$check( $limitProductB instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct && null !== $limitProductB->remainingQuantity, 'Sold out is not stored as unlimited.' );
+
+	$result = $attempt(
+		$campaignId,
+		$campaignSlug,
+		[
+			'sections_json' => $pairedSectionsJson,
+			'products_json' => wp_json_encode(
+				[
+					$productPayload( $productA->get_id(), 'section-keep', '74', 0, [ 'remaining_quantity' => '12' ] ),
+					$productPayload( $productB->get_id(), 'section-added', '45', 1 ),
+				]
+			),
+		]
+	);
+	$check( 'redirect' === $result['type'], 'A numeric-string remaining quantity is accepted.' );
+	$numericProduct = null;
+	foreach ( $products->forCampaign( $campaignId ) as $candidate ) {
+		if ( $productA->get_id() === $candidate->saleableId() ) {
+			$numericProduct = $candidate;
+		}
+	}
+	$check( 12 === (int) ( $numericProduct->remainingQuantity ?? -1 ), 'A numeric-string remaining quantity is persisted as an integer.' );
+
+	$invalidQuantities = [
+		'negative'          => -1,
+		'fractional'        => 1.5,
+		'scientific string' => '1e3',
+		'mixed string'      => '12abc',
+		'boolean'           => true,
+	];
+	foreach ( $invalidQuantities as $invalidLabel => $invalidQuantity ) {
+		$beforeInvalid    = $productsSnapshot( $campaignId );
+		$revisionBefore   = absint( get_post_meta( $campaignId, Meta::EDITOR_REVISION, true ) );
+		$result           = $attempt(
+			$campaignId,
+			$campaignSlug,
+			[
+				'sections_json' => $pairedSectionsJson,
+				'products_json' => wp_json_encode(
+					[
+						$productPayload( $productA->get_id(), 'section-keep', '71', 0, [ 'remaining_quantity' => $invalidQuantity ] ),
+						$productPayload( $productB->get_id(), 'section-added', '45', 1 ),
+					]
+				),
+			]
+		);
+		$check( 'die' === $result['type'], 'A ' . $invalidLabel . ' remaining quantity rejects the save.' );
+		$check( 400 === (int) ( $result['response'] ?? 0 ), 'A ' . $invalidLabel . ' remaining quantity uses HTTP 400.' );
+		$check( '' !== (string) ( $result['message'] ?? '' ), 'A ' . $invalidLabel . ' remaining quantity explains the rejection.' );
+		$check( $productsSnapshot( $campaignId ) === $beforeInvalid, 'A ' . $invalidLabel . ' remaining quantity writes no Campaign item.' );
+		$check( $revisionBefore === absint( get_post_meta( $campaignId, Meta::EDITOR_REVISION, true ) ), 'A ' . $invalidLabel . ' remaining quantity leaves the editor revision unchanged.' );
+	}
 
 	// Media and design payloads stay independent of the structural pair.
 	$structuralSections = $sectionsSnapshot( $campaignId );

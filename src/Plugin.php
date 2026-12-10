@@ -14,6 +14,7 @@ use Bboyfan\NowCampaignStorefronts\Campaign\CampaignService;
 use Bboyfan\NowCampaignStorefronts\Campaign\Meta;
 use Bboyfan\NowCampaignStorefronts\Campaign\PostType;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProductPresentationResolver;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Quota;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
@@ -26,6 +27,7 @@ use Bboyfan\NowCampaignStorefronts\Install\Migrator;
 use Bboyfan\NowCampaignStorefronts\Integration\Bricks\BricksIntegration;
 use Bboyfan\NowCampaignStorefronts\Order\OrderAttribution;
 use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
+use Bboyfan\NowCampaignStorefronts\Order\QuotaLifecycle;
 use Bboyfan\NowCampaignStorefronts\Pricing\CampaignBulkPricing;
 use Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver;
 use Bboyfan\NowCampaignStorefronts\Pricing\CartPriceApplier;
@@ -67,7 +69,15 @@ final class Plugin {
 		}
 		$this->initialized = true;
 
-		( new Migrator() )->maybeMigrate();
+		$schemaReady = ( new Migrator() )->maybeMigrate();
+		if ( ! $schemaReady ) {
+			add_action( 'admin_notices', static function(): void {
+				if ( ! current_user_can( 'manage_woocommerce' ) ) {
+					return;
+				}
+				echo '<div class="notice notice-error"><p>' . esc_html__( 'NOW Campaign Storefronts could not upgrade its database schema. Campaign items stay blocked until the upgrade succeeds; ordinary WooCommerce products and orders are unaffected.', 'now-campaign-storefronts' ) . '</p></div>';
+			} );
+		}
 
 		$postType = new PostType();
 		$postType->register();
@@ -81,8 +91,9 @@ final class Plugin {
 		$products = new ProductAdapter();
 		$campaignProductService = new CampaignProductService( $campaignProducts, $products, $campaigns );
 		$campaignSectionService = new CampaignSectionService( $campaignSections, $campaigns );
-		$stock = new Stock( $campaignProducts, $campaigns );
+		$stock         = new Stock();
 		$priceResolver = new CampaignPriceResolver( $campaigns, $campaignProducts, $campaignSections );
+		$quota         = $schemaReady ? new Quota( $priceResolver ) : null;
 		$bulkPricing = new CampaignBulkPricing();
 		$cart = new CartService( $priceResolver, $campaignProducts, $products, $campaigns, $stock );
 		$reports = new CampaignReportService();
@@ -93,7 +104,7 @@ final class Plugin {
 		$reportController = new CampaignReportController( $reportShare, $reportCache );
 		$campaignDuplicator = new CampaignDuplicator( $campaigns, $campaignSections, $campaignProducts, $reportShare );
 
-		$stock->register();
+		( new QuotaLifecycle( $quota, $campaignProducts ) )->register();
 		( new CartPriceApplier( $priceResolver, $bulkPricing ) )->register();
 		( new CartValidator( $priceResolver, $products, $stock ) )->register();
 		( new AjaxController( $cart ) )->register();
@@ -105,7 +116,7 @@ final class Plugin {
 		$storefrontAssets = new StorefrontAssets();
 		$storefrontAssets->register();
 		$miniCart = new MiniCart( $cart, $storefrontAssets );
-		$presentationResolver = new CampaignProductPresentationResolver( $products, $stock, $campaignSections );
+		$presentationResolver = new CampaignProductPresentationResolver( $products, $campaignSections );
 		$sectionRenderer = new CampaignSectionRenderer( $campaignSections, $campaignProducts, $products, $presentationResolver );
 		$bulkPricingNotice = new BulkPricingNotice( $bulkPricing );
 		( new Shortcodes( $campaigns, $sectionRenderer, $bulkPricingNotice, $miniCart, $storefrontAssets ) )->register();
@@ -137,8 +148,7 @@ final class Plugin {
 				$campaignProducts,
 				$campaignProductService,
 				$products,
-				$reports,
-				$stock
+				$reports
 			) )->register();
 			( new CampaignPresentation( $campaignSections ) )->register();
 			( new CampaignBulkPricingAdmin() )->register();

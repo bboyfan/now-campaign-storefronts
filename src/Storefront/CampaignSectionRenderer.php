@@ -117,7 +117,7 @@ final class CampaignSectionRenderer {
 						<span><?php esc_html_e( 'Quantity', 'now-campaign-storefronts' ); ?></span>
 						<div class="nowcastf-quantity">
 							<button type="button" data-woo-campaign-product-step="-1" aria-label="<?php esc_attr_e( 'Decrease quantity', 'now-campaign-storefronts' ); ?>">−</button>
-							<input type="number" min="1" step="1" value="1" inputmode="numeric" data-woo-campaign-qty aria-label="<?php esc_attr_e( 'Quantity', 'now-campaign-storefronts' ); ?>">
+							<input type="number" min="1" step="1" value="1" inputmode="numeric" data-woo-campaign-qty aria-label="<?php esc_attr_e( 'Quantity', 'now-campaign-storefronts' ); ?>"<?php echo null !== $context['remaining_quantity'] ? ' max="' . esc_attr( (string) $context['remaining_quantity'] ) . '"' : ''; ?>>
 							<button type="button" data-woo-campaign-product-step="1" aria-label="<?php esc_attr_e( 'Increase quantity', 'now-campaign-storefronts' ); ?>">+</button>
 						</div>
 					</div>
@@ -150,7 +150,7 @@ final class CampaignSectionRenderer {
 					<?php if ( '' !== $context['stock_note'] ) : ?><div class="nowcastf-stock-note"><?php echo esc_html( $context['stock_note'] ); ?></div><?php endif; ?>
 				</div>
 				<?php $this->renderPrice( $context['base'], $context['campaign'], 'nowcastf-editorial-price' ); ?>
-				<div class="nowcastf-editorial-actions"><?php $this->renderPurchaseActions( $campaignId, $row->id, $context['available'], true ); ?></div>
+				<div class="nowcastf-editorial-actions"><?php $this->renderPurchaseActions( $campaignId, $row->id, $context['available'], true, $context['remaining_quantity'] ); ?></div>
 			</div>
 		</article>
 		<?php
@@ -170,13 +170,13 @@ final class CampaignSectionRenderer {
 				<?php if ( '' !== $context['copy'] ) : ?><p class="nowcastf-compact-copy"><?php echo esc_html( $context['copy'] ); ?></p><?php endif; ?>
 				<?php if ( '' !== $context['stock_note'] ) : ?><div class="nowcastf-stock-note"><?php echo esc_html( $context['stock_note'] ); ?></div><?php endif; ?>
 				<?php $this->renderPrice( $context['base'], $context['campaign'], 'nowcastf-compact-price' ); ?>
-				<div class="nowcastf-compact-actions"><?php $this->renderPurchaseActions( $campaignId, $row->id, $context['available'], true ); ?></div>
+				<div class="nowcastf-compact-actions"><?php $this->renderPurchaseActions( $campaignId, $row->id, $context['available'], true, $context['remaining_quantity'] ); ?></div>
 			</div>
 		</article>
 		<?php
 	}
 
-	private function renderPurchaseActions( int $campaignId, int $campaignProductId, bool $available, bool $compact = false ): void {
+	private function renderPurchaseActions( int $campaignId, int $campaignProductId, bool $available, bool $compact = false, ?int $remaining = null ): void {
 		if ( ! $available ) {
 			echo '<span class="nowcastf-sold-out">' . esc_html__( 'Sold out', 'now-campaign-storefronts' ) . '</span>';
 			return;
@@ -185,7 +185,7 @@ final class CampaignSectionRenderer {
 		<div class="nowcastf-purchase-controls<?php echo $compact ? ' is-compact' : ''; ?>">
 			<div class="nowcastf-quantity">
 				<button type="button" data-woo-campaign-product-step="-1" aria-label="<?php esc_attr_e( 'Decrease quantity', 'now-campaign-storefronts' ); ?>">−</button>
-				<input type="number" min="1" step="1" value="1" inputmode="numeric" data-woo-campaign-qty aria-label="<?php esc_attr_e( 'Quantity', 'now-campaign-storefronts' ); ?>">
+				<input type="number" min="1" step="1" value="1" inputmode="numeric" data-woo-campaign-qty aria-label="<?php esc_attr_e( 'Quantity', 'now-campaign-storefronts' ); ?>"<?php echo null !== $remaining ? ' max="' . esc_attr( (string) $remaining ) . '"' : ''; ?>>
 				<button type="button" data-woo-campaign-product-step="1" aria-label="<?php esc_attr_e( 'Increase quantity', 'now-campaign-storefronts' ); ?>">+</button>
 			</div>
 			<button type="button" class="button alt woo-campaign-add-to-cart" data-campaign-id="<?php echo esc_attr( (string) $campaignId ); ?>" data-campaign-product-id="<?php echo esc_attr( (string) $campaignProductId ); ?>">

@@ -14,13 +14,12 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Single source of truth for Campaign Product presentation data.
  *
  * Shared by the native storefront renderer and the Bricks dynamic data tags,
- * so both always produce identical values. Returns a normalized array (the
- * contract the native renderer already used); no DTO for now.
+ * so both always produce identical values. Reads the Campaign Product domain
+ * object directly and returns the normalized array those consumers expect.
  */
 final class CampaignProductPresentationResolver {
 	public function __construct(
 		private ProductAdapter $products,
-		private Stock $stock,
 		private CampaignSectionRepository $sections,
 	) {}
 
@@ -40,6 +39,7 @@ final class CampaignProductPresentationResolver {
 	 *     campaign: float,
 	 *     available: bool,
 	 *     stock_note: string,
+	 *     remaining_quantity: int|null,
 	 * }|null
 	 */
 	public function resolve( CampaignProduct $row, ?CampaignSection $section = null ): ?array {
@@ -61,8 +61,11 @@ final class CampaignProductPresentationResolver {
 		$parent = $row->variationId > 0 ? $this->products->get( $row->productId ) : $product;
 		$displayProduct = $parent instanceof \WC_Product ? $parent : $product;
 		$imageId = $product->get_image_id() ?: $displayProduct->get_image_id();
-		$remaining = $this->stock->remaining( $row );
-		$available = $product->is_purchasable() && $product->is_in_stock() && ( null === $remaining || $remaining > 0 );
+		$remaining = $row->remainingQuantity;
+		$available = ! $row->quotaReviewRequired
+			&& $product->is_purchasable()
+			&& $product->is_in_stock()
+			&& ( null === $remaining || $remaining > 0 );
 		$title = $this->normalizeName( $displayProduct->get_name() );
 		$variation = $product instanceof \WC_Product_Variation ? $this->variationLabel( $product ) : '';
 		$displayTitle = '' !== $variation ? $title . ' - ' . $variation : $title;
@@ -81,11 +84,15 @@ final class CampaignProductPresentationResolver {
 			'base'                => (float) $product->get_price( 'edit' ),
 			'campaign'            => (float) $row->campaignPrice,
 			'available'           => $available,
-			'stock_note'          => $this->stockNote( $product, $remaining ),
+			'stock_note'          => $this->stockNote( $product, $remaining, $row->quotaReviewRequired ),
+			'remaining_quantity'  => $remaining,
 		];
 	}
 
-	private function stockNote( \WC_Product $product, ?int $remaining = null ): string {
+	private function stockNote( \WC_Product $product, ?int $remaining = null, bool $quotaReviewRequired = false ): string {
+		if ( $quotaReviewRequired ) {
+			return __( 'Availability pending confirmation', 'now-campaign-storefronts' );
+		}
 		if ( null !== $remaining && $remaining <= 0 ) {
 			return __( 'Campaign limit reached', 'now-campaign-storefronts' );
 		}

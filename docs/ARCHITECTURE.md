@@ -11,12 +11,22 @@ WooCommerce Cart / Session      = Cart authority
 WooCommerce Coupon / Pricing    = Discount authority
 WooCommerce Order / Refund      = Financial authority
 
-NOW Campaign Storefronts = campaign context + campaign price + attribution + reporting + presentation
+NOW Campaign Storefronts = campaign context + campaign price + campaign quota + attribution + reporting + presentation
 ```
 
 ## Campaign products
 
 A simple WooCommerce product can be referenced as a campaign item. For variable products, each purchasable variation is represented independently so inventory, attributes, and pricing remain attached to the WooCommerce variation.
+
+## Campaign quota
+
+Campaign quota is the number of units that can still be sold through one Campaign product or variation. Leave it blank for no Campaign limit, or enter `0` to stop sales through that Campaign. WooCommerce still decides physical availability, including shared variation stock and backorders. An ordinary store purchase does not consume Campaign quota.
+
+Cart and storefront reads do not reserve units. Once WooCommerce persists the order lines and validates checkout, Campaign checkout reserves the finite quantities in one database transaction before payment. A small per-order-line record prevents duplicate reservations and restores only the unreturned quantity on failure, cancellation, or an explicit restocking refund. Stock holds expiring in WooCommerce do not by themselves cancel the order or release Campaign quota. If WooCommerce does not automatically cancel unpaid orders under the store's settings, an administrator must cancel or mark them failed to release the quota.
+
+An explicit edit sets the current remaining amount; it is not a cumulative sales limit. Saves that do not edit quota leave it untouched, and removing and re-adding the same product to the same Campaign keeps its quota and order relationship. This does not change WooCommerce's order, refund, or product inventory data.
+
+During upgrade, legacy zero is converted to unlimited. Legacy positive limits cannot establish how many units remain: affected Campaign products cannot be purchased until a merchant confirms a new remaining amount in the Campaign editor. Review unpaid orders before deploying this change; orders created before the upgrade have no Campaign reservation to restore.
 
 ## Campaign duplication
 

@@ -2,6 +2,13 @@
 
 All notable changes to NOW Campaign Storefronts for WooCommerce are documented here. Historical entries retain their release-time names.
 
+## Unreleased
+
+- Campaign quantity now means units remaining: blank is unlimited, and zero is sold out. Regular store sales still use WooCommerce inventory without consuming Campaign quota.
+- Checkout reserves Campaign quota without scanning past orders. Failure, cancellation, and refunds that explicitly restock units return only what the order still holds.
+- Saving unrelated Campaign changes no longer overwrites quantities. Removing and re-adding the same item keeps its quota.
+- Products with a legacy positive sales limit require the merchant to confirm how many units actually remain before Campaign checkout is enabled.
+
 ## 1.4.7 — 2026-12-10
 
 ### Added
