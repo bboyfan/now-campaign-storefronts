@@ -21,6 +21,11 @@ final class Service {
 			throw new \InvalidArgumentException( 'Campaign does not exist.' );
 		}
 
+		$existingLimits = [];
+		foreach ( $this->repository->forCampaign( $campaignId ) as $existing ) {
+			$existingLimits[ $existing->productId . ':' . $existing->variationId ] = $existing->campaignLimit;
+		}
+
 		$rows = [];
 		$seen = [];
 		foreach ( $inputRows as $position => $input ) {
@@ -41,7 +46,7 @@ final class Service {
 				'product_id'     => $normalized['product_id'],
 				'variation_id'   => $normalized['variation_id'],
 				'campaign_price' => $price,
-				'campaign_limit' => absint( $input['campaign_limit'] ?? 0 ),
+				'campaign_limit' => array_key_exists( 'campaign_limit', $input ) ? absint( $input['campaign_limit'] ) : ( $existingLimits[ $key ] ?? 0 ),
 				'campaign_copy'  => wp_kses_post( (string) ( $input['campaign_copy'] ?? '' ) ),
 				'status'         => $status,
 				'display_order'  => isset( $input['display_order'] ) ? absint( $input['display_order'] ) : (int) $position,
