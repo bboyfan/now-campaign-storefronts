@@ -24,6 +24,7 @@ use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductSer
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Stock;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSectionRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
+use Bboyfan\NowCampaignStorefronts\Order\CampaignOrderQuery;
 use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 use Bboyfan\NowCampaignStorefronts\Reporting\CampaignReportService;
@@ -37,9 +38,10 @@ $check = static function ( bool $condition, string $message ) use ( &$failures )
 
 $suffix  = wp_generate_password( 8, false, false );
 $created = [
-	'products' => [],
-	'orders'   => [],
-	'campaign' => 0,
+	'products'  => [],
+	'orders'    => [],
+	'campaign'  => 0,
+	'campaigns' => [],
 ];
 
 try {
@@ -63,6 +65,7 @@ try {
 		throw new RuntimeException( $campaignId->get_error_message() );
 	}
 	$created['campaign'] = (int) $campaignId;
+	$created['campaigns'][] = (int) $campaignId;
 
 	$campaigns      = new CampaignRepository();
 	$sections       = new CampaignSectionRepository();
@@ -88,7 +91,7 @@ try {
 	$check( $campaignProduct instanceof \Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct, 'Campaign product was created.' );
 	$check( $campaignProduct && 5 === $campaignProduct->campaignLimit, 'Campaign limit was persisted.' );
 
-	$stock = new Stock( $products );
+	$stock = new Stock( $products, $campaigns );
 	$check( 5 === $stock->remaining( $campaignProduct ), 'A fresh campaign starts with the full limit.' );
 
 	$makeOrder = static function ( string $status = 'completed' ) use ( $campaignId, $campaignProduct, $product ): \WC_Order {
@@ -115,7 +118,7 @@ try {
 
 	$order = $makeOrder();
 	$created['orders'][] = $order->get_id();
-	$stock = new Stock( $products );
+	$stock = new Stock( $products, $campaigns );
 	$check( 3 === $stock->remaining( $campaignProduct ), 'A completed order consumes Campaign quota.' );
 
 	$report = ( new CampaignReportService() )->report( $campaignId );
@@ -131,6 +134,16 @@ try {
 	update_post_meta( $campaignId, Meta::ARCHIVED, 1 );
 	$check( ! $campaigns->isActive( $campaignId ), 'Paused Campaign stops campaign availability.' );
 	$check( 'paused' === $campaigns->state( $campaignId )['status'], 'Paused Campaign has a paused lifecycle state.' );
+	$storeOrder = $makeOrder( 'pending' );
+	$created['orders'][] = $storeOrder->get_id();
+	$storeRejected = false;
+	try {
+		( new Stock( $products, $campaigns ) )->validateStoreApiOrder( $storeOrder );
+	} catch ( Throwable $error ) {
+		$storeRejected = true;
+	}
+	$check( $storeRejected, 'Store API checkout rejects a paused Campaign.' );
+	$storeOrder->delete( true );
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
 	$check( false !== stripos( $rendered, 'paused' ), 'Storefront explains that the Campaign is paused.' );
 	update_post_meta( $campaignId, Meta::ARCHIVED, 0 );
@@ -140,7 +153,7 @@ try {
 	$report = ( new CampaignReportService() )->report( $campaignId );
 	$check( 0 === (int) $report['orders'], 'Cancelled orders are not counted as paid orders.' );
 	$check( 1 === (int) $report['cancelled_orders'], 'Report counts cancelled campaign orders.' );
-	$stock = new Stock( $products );
+	$stock = new Stock( $products, $campaigns );
 	$check( 0 === (int) ( $stock->soldByCampaign( $campaignId )[ $campaignProduct->id ] ?? 0 ), 'Cancelled orders release Campaign quota.' );
 	$check( 5 === $stock->remaining( $campaignProduct ), 'Cancelled orders restore Campaign quota.' );
 
@@ -157,6 +170,52 @@ try {
 	$check( false !== strpos( $rendered, $product->get_name() ), 'An orphaned section still renders in the first active section.' );
 	$check( null !== $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'An orphaned section remains purchasable.' );
 	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => $sectionId ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
+
+	$otherCampaignId = wp_insert_post(
+		[
+			'post_type'   => 'nowcastf_campaign',
+			'post_status' => 'publish',
+			'post_title'  => 'NOW Campaign Section Owner ' . $suffix,
+			'post_name'   => 'now-campaign-section-owner-' . strtolower( $suffix ),
+		],
+		true
+	);
+	$check( ! is_wp_error( $otherCampaignId ), 'A second Campaign was created for section checks.' );
+	if ( ! is_wp_error( $otherCampaignId ) ) {
+		$created['campaigns'][] = (int) $otherCampaignId;
+		$otherSectionId = $sectionService->ensureDefault( $otherCampaignId );
+		$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => $otherSectionId ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
+		$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+		$check( false === strpos( $rendered, $product->get_name() ), 'A section belonging to another Campaign is not rendered.' );
+		$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A section belonging to another Campaign is not purchasable.' );
+		$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'section_id' => $sectionId ], [ 'id' => $campaignProduct->id ], [ '%d' ], [ '%d' ] );
+	}
+
+	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'paused' ], [ 'campaign_id' => $campaignId ], [ '%s' ], [ '%d' ] );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false === strpos( $rendered, $product->get_name() ), 'All-paused Sections do not resurrect products through fallback.' );
+	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A product in an all-paused Campaign is not purchasable.' );
+	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'active' ], [ 'campaign_id' => $campaignId ], [ '%s' ], [ '%d' ] );
+
+	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'status' => 'paused' ], [ 'id' => $campaignProduct->id ], [ '%s' ], [ '%d' ] );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false === strpos( $rendered, $product->get_name() ), 'A paused campaign product is not rendered.' );
+	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A paused campaign product is not purchasable.' );
+	$wpdb->update( $wpdb->prefix . 'nowcastf_products', [ 'status' => 'active' ], [ 'id' => $campaignProduct->id ], [ '%s' ], [ '%d' ] );
+
+	update_post_meta( $campaignId, Meta::START_AT, time() + 100 );
+	update_post_meta( $campaignId, Meta::END_AT, time() + 200 );
+	$check( 'scheduled' === $campaigns->state( $campaignId )['status'], 'A future schedule is reported as scheduled.' );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false !== stripos( $rendered, 'starts on' ), 'Storefront explains the scheduled start time.' );
+	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'A scheduled Campaign is not purchasable.' );
+
+	update_post_meta( $campaignId, Meta::START_AT, time() - 200 );
+	update_post_meta( $campaignId, Meta::END_AT, time() - 100 );
+	$check( 'expired' === $campaigns->state( $campaignId )['status'], 'A past schedule is reported as expired.' );
+	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
+	$check( false !== stripos( $rendered, 'ended' ), 'Storefront explains that the Campaign ended.' );
+	$check( null === $resolver->resolve( $campaignId, $campaignProduct->id, $product->get_id(), 0 ), 'An expired Campaign is not purchasable.' );
 
 	update_post_meta( $campaignId, Meta::START_AT, time() + 100 );
 	update_post_meta( $campaignId, Meta::END_AT, time() + 50 );
@@ -187,8 +246,64 @@ try {
 	$check( 1 === (int) $report['orders'], 'The refunded order remains a paid order.' );
 	$check( 1 === (int) $report['refunded_orders'], 'Report counts an order with a partial refund.' );
 	$check( 1 === (int) $report['refunded_units'], 'Report counts a refunded campaign unit.' );
-	$stock = new Stock( $products );
+	$stock = new Stock( $products, $campaigns );
 	$check( 1 === (int) ( $stock->soldByCampaign( $campaignId )[ $campaignProduct->id ] ?? 0 ), 'A partial refund releases one Campaign unit.' );
+
+	$pendingForDate = $makeOrder( 'pending' );
+	$created['orders'][] = $pendingForDate->get_id();
+	$filteredReport = ( new CampaignReportService() )->report( $campaignId, '2099-01-01', '2099-01-02' );
+	$check( 0 === (int) $filteredReport['orders'], 'Date-filtered report excludes out-of-range paid orders.' );
+	$check( 1 === (int) $filteredReport['pending_orders'], 'Pending Campaign orders are not narrowed by report date filters.' );
+	$pendingForDate->delete( true );
+
+	$qtyRefundOrder = $makeOrder();
+	$created['orders'][] = $qtyRefundOrder->get_id();
+	$qtyRefundItem = current( $qtyRefundOrder->get_items( 'line_item' ) );
+	$qtyRefund = wc_create_refund(
+		[
+			'amount'     => 0,
+			'reason'     => 'NOW Campaign quantity-only refund test',
+			'order_id'   => $qtyRefundOrder->get_id(),
+			'line_items' => [
+				$qtyRefundItem->get_id() => [
+					'qty'          => 1,
+					'refund_total' => 0,
+				],
+			],
+		]
+	);
+	$check( ! is_wp_error( $qtyRefund ), 'A quantity-only refund was created for the report check.' );
+	$report = ( new CampaignReportService() )->report( $campaignId );
+	$check( 2 === (int) $report['refunded_orders'], 'Report counts quantity-only refunds without a refund amount.' );
+	$check( 2 === (int) $report['refunded_units'], 'Report counts the quantity-only refunded unit.' );
+
+	$bulkOrders = [];
+	for ( $index = 0; $index < 105; $index++ ) {
+		$bulkOrder = $makeOrder();
+		$bulkOrders[] = $bulkOrder;
+		$created['orders'][] = $bulkOrder->get_id();
+	}
+	$cancelId = $bulkOrders[49]->get_id();
+	$laterId  = $bulkOrders[100]->get_id();
+	$seenIds  = [];
+	$first    = true;
+	CampaignOrderQuery::each(
+		$campaignId,
+		[ 'completed' ],
+		static function ( \WC_Order $order ) use ( &$seenIds, &$first, $cancelId ): void {
+			$seenIds[] = $order->get_id();
+			if ( $first ) {
+				$first = false;
+				$cancel = wc_get_order( $cancelId );
+				if ( $cancel instanceof \WC_Order ) {
+					$cancel->set_status( 'cancelled' );
+					$cancel->save();
+				}
+			}
+		}
+	);
+	$check( in_array( $laterId, $seenIds, true ), 'A status change in an earlier batch does not skip a later Campaign order.' );
+	$check( count( $seenIds ) >= 100, 'Campaign order traversal remains bounded and continues past one batch.' );
 } catch ( Throwable $error ) {
 	$failures[] = $error->getMessage();
 } finally {
@@ -198,8 +313,8 @@ try {
 			$order->delete( true );
 		}
 	}
-	if ( $created['campaign'] > 0 ) {
-		wp_delete_post( $created['campaign'], true );
+	foreach ( $created['campaigns'] as $campaignIdToDelete ) {
+		wp_delete_post( (int) $campaignIdToDelete, true );
 	}
 	foreach ( $created['products'] as $productId ) {
 		$product = wc_get_product( $productId );

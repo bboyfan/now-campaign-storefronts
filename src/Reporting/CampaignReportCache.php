@@ -39,6 +39,7 @@ final class CampaignReportCache {
 	public function invalidateCampaign( int $campaignId ): void {
 		if ( $campaignId > 0 ) {
 			delete_transient( $this->cacheKey( $campaignId ) );
+			$this->reports->invalidate( $campaignId );
 		}
 	}
 
