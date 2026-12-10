@@ -3,10 +3,12 @@
  * Local WP-CLI integration check for the Campaign editor save contract.
  *
  * Covers the structural payload pair (product sections + Campaign items):
- * one-sided or blank halves are rejected before any write, unknown paired
- * section references are rejected instead of being remapped, paired saves and
- * explicit paired clears still apply, absent halves perform no structural
- * writes, and separate media/design payloads still apply on their own.
+ * one-sided or blank halves are rejected before any write, malformed rows,
+ * wrong containers, and wrong row kinds are rejected instead of being dropped
+ * into a clear or partial replacement, unknown paired section references are
+ * rejected instead of being remapped, paired saves and explicit paired clears
+ * still apply, absent halves perform no structural writes, and separate
+ * media/design payloads still apply on their own.
  *
  * Run from the WordPress root:
  * wp eval-file wp-content/plugins/now-campaign-storefronts/tests/campaign-editor-save.php
@@ -270,18 +272,20 @@ try {
 
 	$baselineSections = $sectionsSnapshot( $campaignId );
 	$baselineProducts = $productsSnapshot( $campaignId );
+	$originalTitle    = (string) get_post_field( 'post_title', $campaignId );
 	$check(
 		1 === count( $baselineSections ) && 1 === count( $baselineProducts ) && $keepSectionId === ( $baselineProducts[0][1] ?? 0 ),
 		'The Campaign fixture has one linked product section and one Campaign item.'
 	);
 
-	$assertRejected = static function ( string $label, array $result ) use ( $check, $campaignId, $sectionsSnapshot, $productsSnapshot, $baselineSections, $baselineProducts ): void {
+	$assertRejected = static function ( string $label, array $result ) use ( $check, $campaignId, $sectionsSnapshot, $productsSnapshot, $baselineSections, $baselineProducts, $originalTitle ): void {
 		$check( 'die' === $result['type'], $label . ': the save request is rejected.' );
 		$check( 400 === (int) ( $result['response'] ?? 0 ), $label . ': the rejection uses HTTP 400.' );
 		$check( '' !== (string) ( $result['message'] ?? '' ), $label . ': the rejection is a localized message.' );
 		$check( $sectionsSnapshot( $campaignId ) === $baselineSections, $label . ': stored product sections are unchanged.' );
 		$check( $productsSnapshot( $campaignId ) === $baselineProducts, $label . ': stored Campaign items are unchanged.' );
 		$check( $result['revision'] === absint( get_post_meta( $campaignId, Meta::EDITOR_REVISION, true ) ), $label . ': the editor revision is unchanged.' );
+		$check( $originalTitle === get_post_field( 'post_title', $campaignId ), $label . ': the Campaign title is unchanged.' );
 	};
 
 	// The editor asset config carries both JS Campaign Price labels from one PHP key.
@@ -326,6 +330,72 @@ try {
 				'products_json' => wp_json_encode( [ $productPayload( $productA->get_id(), 'section-missing', '70', 9, 0 ) ] ),
 			]
 		)
+	);
+
+	// A malformed structural row must reject the save, never be dropped and
+	// then leave the remaining rows looking like an explicit clear or a
+	// partial replacement.
+	$assertRejected(
+		'A product-sections payload with a null row',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[null]', 'products_json' => '[]' ] )
+	);
+	$assertRejected(
+		'A Campaign-items payload with a null row',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[]', 'products_json' => '[null]' ] )
+	);
+	$assertRejected(
+		'A product-sections payload with one malformed row after a valid section',
+		$attempt(
+			$campaignId,
+			$campaignSlug,
+			[
+				'sections_json' => wp_json_encode( [ $sectionPayload( $keepSectionId, 'section-keep', 'Keep section' ), [] ] ),
+				'products_json' => '[]',
+			]
+		)
+	);
+	$assertRejected(
+		'A Campaign-items payload with one malformed row after a valid item',
+		$attempt(
+			$campaignId,
+			$campaignSlug,
+			[
+				'sections_json' => $sectionsJson,
+				'products_json' => wp_json_encode( [ $productPayload( $productA->get_id(), 'section-keep', '70', 9, 0 ), [ 'section_key' => 'section-keep' ] ] ),
+			]
+		)
+	);
+	$assertRejected(
+		'A product-sections payload in an object container',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '{}', 'products_json' => '[]' ] )
+	);
+	$assertRejected(
+		'A Campaign-items payload in an object container',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[]', 'products_json' => '{"items":[]}' ] )
+	);
+	$assertRejected(
+		'A product-sections payload with scalar rows',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '["section-keep"]', 'products_json' => '[]' ] )
+	);
+	$assertRejected(
+		'A Campaign-items payload with scalar rows',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[]', 'products_json' => '["section-keep"]' ] )
+	);
+	$assertRejected(
+		'A product-sections payload with an empty row object',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[{}]', 'products_json' => '[]' ] )
+	);
+	$assertRejected(
+		'A product-sections row with a non-scalar identity',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[{"client_key":["section-keep"]}]', 'products_json' => '[]' ] )
+	);
+	$assertRejected(
+		'A product-sections row with a nested field value',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[{"client_key":"section-keep","title":["Keep section"]}]', 'products_json' => '[]' ] )
+	);
+	$assertRejected(
+		'A Campaign-items row without a saleable ID',
+		$attempt( $campaignId, $campaignSlug, [ 'sections_json' => '[]', 'products_json' => '[{"section_key":"section-keep"}]' ] )
 	);
 
 	// Both halves absent or blank is a standard save: no structural writes.

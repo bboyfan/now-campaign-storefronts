@@ -311,11 +311,12 @@ final class CampaignEditor {
 		$postStatus = 'publish' === sanitize_key( (string) ( $_POST['campaign_post_status'] ?? 'draft' ) ) ? 'publish' : 'draft';
 
 		// Empty optional payloads mean the editor never initialized. Only an
-		// explicit JSON value such as [] or {} may clear stored data.
+		// explicit JSON value may clear stored data, and structural payloads
+		// must still decode as a list of valid row objects.
 		$rawSections = $this->optionalJsonField( 'sections_json' );
-		$sections    = null === $rawSections ? null : $this->sanitizeSectionsPayload( $this->decodeJsonArray( $rawSections ) );
+		$sections    = null === $rawSections ? null : $this->sanitizeSectionsPayload( $this->decodeJsonRows( $rawSections, [ 'client_key' ] ) );
 		$rawProducts = $this->optionalJsonField( 'products_json' );
-		$products    = null === $rawProducts ? null : $this->sanitizeProductsPayload( $this->decodeJsonArray( $rawProducts ) );
+		$products    = null === $rawProducts ? null : $this->sanitizeProductsPayload( $this->decodeJsonRows( $rawProducts, [ 'saleable_id', 'section_key' ] ) );
 
 		// Sections and Campaign items form one structural payload: items are
 		// positioned inside sections. Applying only one half would delete or
@@ -658,28 +659,78 @@ final class CampaignEditor {
 		try {
 			$decoded = json_decode( $raw, true, 512, JSON_THROW_ON_ERROR );
 		} catch ( \JsonException ) {
-			wp_die(
-				esc_html__( 'The Campaign editor submitted invalid data. Reload the editor and try again.', 'now-campaign-storefronts' ),
-				esc_html__( 'Invalid Campaign data', 'now-campaign-storefronts' ),
-				[ 'response' => 400, 'back_link' => true ]
-			);
+			$this->invalidEditorDataDie();
 		}
 
 		if ( ! is_array( $decoded ) ) {
-			wp_die(
-				esc_html__( 'The Campaign editor submitted invalid data. Reload the editor and try again.', 'now-campaign-storefronts' ),
-				esc_html__( 'Invalid Campaign data', 'now-campaign-storefronts' ),
-				[ 'response' => 400, 'back_link' => true ]
-			);
+			$this->invalidEditorDataDie();
 		}
 
 		return $decoded;
 	}
 
 	/**
+	 * Decode a structural payload as a JSON list of row objects.
+	 *
+	 * Structural payloads must stay a list of non-empty objects. Decoding with
+	 * associative arrays would collapse an empty JSON object into the same
+	 * value as an empty list, so a malformed row could silently become an
+	 * explicit clear. Every row must instead be an object carrying the scalar
+	 * identity keys the editor serializer sends, and row values must stay
+	 * scalar so a nested array or object is never coerced into a field.
+	 *
+	 * @param string             $raw          Raw unslashed JSON string.
+	 * @param array<int, string> $requiredKeys Row keys that must hold a non-empty scalar.
+	 * @return list<array<string, mixed>>
+	 */
+	private function decodeJsonRows( string $raw, array $requiredKeys ): array {
+		try {
+			$decoded = json_decode( $raw, false, 512, JSON_THROW_ON_ERROR );
+		} catch ( \JsonException ) {
+			$this->invalidEditorDataDie();
+		}
+
+		if ( ! is_array( $decoded ) ) {
+			$this->invalidEditorDataDie();
+		}
+
+		$rows = [];
+		foreach ( $decoded as $row ) {
+			if ( ! $row instanceof \stdClass ) {
+				$this->invalidEditorDataDie();
+			}
+			$fields = get_object_vars( $row );
+			foreach ( $fields as $value ) {
+				if ( is_array( $value ) || $value instanceof \stdClass ) {
+					$this->invalidEditorDataDie();
+				}
+			}
+			foreach ( $requiredKeys as $key ) {
+				if ( ! isset( $fields[ $key ] ) || ! is_scalar( $fields[ $key ] ) || is_bool( $fields[ $key ] ) || '' === trim( (string) $fields[ $key ] ) ) {
+					$this->invalidEditorDataDie();
+				}
+			}
+			$rows[] = $fields;
+		}
+
+		return $rows;
+	}
+
+	/**
+	 * Terminate a save request whose submitted editor JSON is structurally invalid.
+	 */
+	private function invalidEditorDataDie(): never {
+		wp_die(
+			esc_html__( 'The Campaign editor submitted invalid data. Reload the editor and try again.', 'now-campaign-storefronts' ),
+			esc_html__( 'Invalid Campaign data', 'now-campaign-storefronts' ),
+			[ 'response' => 400, 'back_link' => true ]
+		);
+	}
+
+	/**
 	 * Sanitize sections JSON payload at request boundary.
 	 *
-	 * @param array<mixed> $decoded
+	 * @param list<array<string, mixed>> $decoded Rows already validated by decodeJsonRows().
 	 * @return list<array{id: int, client_key: string, title: string, description: string, image_id: int, layout: string, status: string, display_order: int, title_color?: string, copy_color?: string, cta_bg_color?: string, cta_text_color?: string}>
 	 */
 	private function sanitizeSectionsPayload( array $decoded ): array {
@@ -687,13 +738,9 @@ final class CampaignEditor {
 		$validLayouts = CampaignSection::layouts();
 
 		foreach ( $decoded as $position => $item ) {
-			if ( ! is_array( $item ) ) {
-				continue;
-			}
-
 			$row = [
 				'id'            => absint( $item['id'] ?? 0 ),
-				'client_key'    => sanitize_key( (string) ( $item['client_key'] ?? 'section-' . $position ) ),
+				'client_key'    => sanitize_key( (string) $item['client_key'] ),
 				'title'         => sanitize_text_field( (string) ( $item['title'] ?? '' ) ),
 				'description'   => wp_kses_post( (string) ( $item['description'] ?? '' ) ),
 				'image_id'      => absint( $item['image_id'] ?? 0 ),
@@ -717,20 +764,16 @@ final class CampaignEditor {
 	/**
 	 * Sanitize products JSON payload at request boundary.
 	 *
-	 * @param array<mixed> $decoded
+	 * @param list<array<string, mixed>> $decoded Rows already validated by decodeJsonRows().
 	 * @return list<array{saleable_id: int, section_key: string, campaign_price: string, campaign_copy: string, status: string, display_order: int}>
 	 */
 	private function sanitizeProductsPayload( array $decoded ): array {
 		$sanitized = [];
 
 		foreach ( $decoded as $position => $item ) {
-			if ( ! is_array( $item ) ) {
-				continue;
-			}
-
 			$sanitized[] = [
 				'saleable_id'    => absint( $item['saleable_id'] ?? 0 ),
-				'section_key'    => sanitize_key( (string) ( $item['section_key'] ?? '' ) ),
+				'section_key'    => sanitize_key( (string) $item['section_key'] ),
 				'campaign_price' => (string) wc_format_decimal( $item['campaign_price'] ?? '' ),
 				'campaign_limit' => absint( $item['campaign_limit'] ?? 0 ),
 				'campaign_copy'  => wp_kses_post( (string) ( $item['campaign_copy'] ?? '' ) ),
