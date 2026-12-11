@@ -2,6 +2,10 @@
 
 All notable changes to NOW Campaign Storefronts for WooCommerce are documented here. Historical entries retain their release-time names.
 
+## Unreleased
+
+- The Campaign editor sidebar introduces NOW Store, a platform for building your own branded storefront.
+
 ## 1.4.7 — 2026-12-11
 
 ### Added

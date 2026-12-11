@@ -240,6 +240,17 @@ final class CampaignEditor {
 								<div><span><?php esc_html_e( 'Refunded orders', 'now-campaign-storefronts' ); ?></span><strong><?php echo esc_html( number_format_i18n( (int) ( $report['refunded_orders'] ?? 0 ) ) ); ?></strong></div>
 							</div>
 						</section>
+
+						<section class="nowcastf-editor-card nowcastf-store-promo">
+							<div class="nowcastf-editor-card-heading compact">
+								<div>
+									<span class="nowcastf-editor-eyebrow"><?php esc_html_e( 'NOW Store', 'now-campaign-storefronts' ); ?></span>
+									<h2><?php esc_html_e( '讓作品有自己的品牌官網', 'now-campaign-storefronts' ); ?></h2>
+									<p><?php esc_html_e( '讓 AI 先把作品照、品牌故事和商品排成頁面草稿。你看過，再決定要不要發布。', 'now-campaign-storefronts' ); ?></p>
+									<p><a href="https://nowstore.app/" target="_blank" rel="noopener noreferrer"><?php esc_html_e( '認識 NOW Store', 'now-campaign-storefronts' ); ?></a></p>
+								</div>
+							</div>
+						</section>
 					</aside>
 				</div>
 			</form>

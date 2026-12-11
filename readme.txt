@@ -166,6 +166,9 @@ No. External reports are designed around aggregate sales metrics and product per
 
 == Changelog ==
 
+= Unreleased =
+* The Campaign editor sidebar introduces NOW Store, a platform for building your own branded storefront.
+
 = 1.4.7 =
 * Campaign quantity now means units remaining: blank is unlimited, and zero is sold out. Regular store sales still use WooCommerce inventory without consuming Campaign quota.
 * Checkout reserves Campaign quantity without scanning past orders; failed, cancelled, and restocking refunds return only what the order still holds.
