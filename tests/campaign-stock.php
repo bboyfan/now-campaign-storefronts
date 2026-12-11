@@ -37,6 +37,7 @@ use Bboyfan\NowCampaignStorefronts\Integration\Bricks\Query\CampaignProductsQuer
 use Bboyfan\NowCampaignStorefronts\Order\CampaignOrderQuery;
 use Bboyfan\NowCampaignStorefronts\Order\OrderAttribution;
 use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
+use Bboyfan\NowCampaignStorefronts\Order\QuotaLifecycle;
 use Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 use Bboyfan\NowCampaignStorefronts\Reporting\CampaignReportService;
@@ -152,6 +153,10 @@ try {
 		);
 	};
 	$holdCountFor = static fn( int $orderId ): int => count( $holdsFor( $orderId ) );
+	$dropOrder    = static function ( \WC_Order $order ) use ( $wpdb ): void {
+		$wpdb->delete( QuotaTable::name(), [ 'order_id' => $order->get_id() ], [ '%d' ] );
+		$order->delete( true );
+	};
 
 	$makeOrderFor = static function (
 		int $campaignIdForOrder,
@@ -264,6 +269,32 @@ try {
 	$check( 1 === (int) ( $cancelledRows[0]['released'] ?? 0 ), 'Cancelling an order closes the quota hold.' );
 	$quota->release( $order );
 	$check( 5 === $remainingFor( $campaignProduct->id ), 'Releasing an already released order is a no-op.' );
+
+	// A cancelled order can still be saved through the native admin item editor.
+	// That save must not turn the released evidence back into a new hold.
+	$cancelledItem = current( $order->get_items( 'line_item' ) );
+	if ( $cancelledItem instanceof \WC_Order_Item_Product ) {
+		if ( ! function_exists( 'wc_save_order_items' ) ) {
+			require_once WP_PLUGIN_DIR . '/woocommerce/includes/admin/wc-admin-functions.php';
+		}
+		$cancelledItemId = (int) $cancelledItem->get_id();
+		wc_save_order_items(
+			$order->get_id(),
+			[
+				'order_item_id'       => [ $cancelledItemId ],
+				'order_item_qty'      => [ $cancelledItemId => 2 ],
+				'order_item_name'     => [ $cancelledItemId => $cancelledItem->get_name() ],
+				'order_item_tax_class' => [ $cancelledItemId => '' ],
+				'line_total'          => [ $cancelledItemId => $cancelledItem->get_total() ],
+				'line_subtotal'       => [ $cancelledItemId => $cancelledItem->get_subtotal() ],
+				'line_tax'            => [ $cancelledItemId => 0 ],
+				'line_subtotal_tax'   => [ $cancelledItemId => 0 ],
+			]
+		);
+		$check( 5 === $remainingFor( $campaignProduct->id ), 'Saving a cancelled order item does not reacquire released Campaign quota.' );
+		$cancelledRows = $holdsFor( $order->get_id() );
+		$check( 1 === (int) ( $cancelledRows[0]['released'] ?? 0 ), 'Saving a cancelled order item leaves its hold released.' );
+	}
 
 	$wpdb->update( $wpdb->prefix . 'nowcastf_sections', [ 'status' => 'paused' ], [ 'id' => $sectionId ], [ '%s' ], [ '%d' ] );
 	$rendered = do_shortcode( '[nowcastf_products campaign_id="' . $campaignId . '"]' );
@@ -631,6 +662,192 @@ try {
 	$check( 0 === $remainingFor( $campaignProduct->id ), 'A late payment reacquires the released quantity when quota allows it.' );
 	$quota->release( $rePayOrder );
 	$check( 2 === $remainingFor( $campaignProduct->id ), 'The reacquired late-payment hold can be released.' );
+
+	// A pending order that failed to acquire quota must not become exempt just
+	// because WooCommerce resumes it. The first evaluation records requirement;
+	// a later finite edit must leave an unlimited order non-retroactive.
+	$testGateway = new class extends \WC_Payment_Gateway {
+		public function __construct() {
+			$this->id          = 'nowcastf_test_gateway';
+			$this->title       = 'NOW test gateway';
+			$this->enabled     = 'yes';
+			$this->has_fields  = false;
+		}
+
+		public function process_payment( $order_id ) {
+			return [ 'result' => 'success', 'redirect' => '' ];
+		}
+	};
+	$gatewayFilter = static function ( array $gateways ) use ( $testGateway ): array {
+		$gateways[ $testGateway->id ] = $testGateway;
+		return $gateways;
+	};
+	add_filter( 'woocommerce_available_payment_gateways', $gatewayFilter );
+	$lifecycle = new QuotaLifecycle( $quota, $products );
+
+	$setQuota( $campaignProduct->id, 1 );
+	$retryOrder = $makeOrder( 'pending', 2 );
+	$created['orders'][] = $retryOrder->get_id();
+	$retryOrder->set_payment_method( $testGateway->id );
+	$retryOrder->save();
+	$firstRejected = false;
+	try {
+		$lifecycle->reserveClassicOrder( $retryOrder->get_id(), [], $retryOrder );
+	} catch ( QuotaUnavailable $error ) {
+		$firstRejected = true;
+	}
+	$check( $firstRejected, 'A new finite order is refused when its full quantity cannot be held.' );
+	$check( '1' === (string) $retryOrder->get_meta( QuotaLifecycle::QUOTA_REQUIRED_META, true ), 'A finite checkout records that quota is required.' );
+	$check( 0 === $ledgerCountFor( $retryOrder->get_id() ), 'A refused checkout leaves the pending order without a hold.' );
+	wc_clear_notices();
+	$_POST['payment_method'] = $testGateway->id;
+	$lifecycle->payExistingOrder( $retryOrder );
+	$payErrors = wc_get_notices( 'error' );
+	$check( ! empty( $payErrors ), 'Order-pay refuses a pending finite order without a hold.' );
+	$check( 0 === $ledgerCountFor( $retryOrder->get_id() ), 'Order-pay refusal creates no ledger row.' );
+	unset( $_POST['payment_method'] );
+	wc_clear_notices();
+	$lifecycle->rememberResumedOrder( $retryOrder->get_id() );
+	$retryRejected = false;
+	try {
+		$lifecycle->reserveClassicOrder( $retryOrder->get_id(), [], $retryOrder );
+	} catch ( QuotaUnavailable $error ) {
+		$retryRejected = true;
+	}
+	$check( $retryRejected, 'A resumed pending order cannot bypass its recorded quota requirement.' );
+	$check( 1 === $remainingFor( $campaignProduct->id ), 'A refused resumed checkout leaves quota unchanged.' );
+	$check( 0 === $ledgerCountFor( $retryOrder->get_id() ), 'A refused resumed checkout creates no ledger row.' );
+	$dropOrder( $retryOrder );
+
+	// A legacy failed order has no marker but is an explicit retry path, so it
+	// must still revalidate instead of being treated as an unlimited order.
+	$setQuota( $campaignProduct->id, 1 );
+	$legacyFailed = $makeOrder( 'failed', 2 );
+	$created['orders'][] = $legacyFailed->get_id();
+	$legacyFailed->set_payment_method( $testGateway->id );
+	$legacyFailed->save();
+	$lifecycle->rememberResumedOrder( $legacyFailed->get_id() );
+	$legacyFailedRejected = false;
+	try {
+		$lifecycle->reserveClassicOrder( $legacyFailed->get_id(), [], $legacyFailed );
+	} catch ( QuotaUnavailable $error ) {
+		$legacyFailedRejected = true;
+	}
+	$check( $legacyFailedRejected, 'A legacy failed retry still revalidates its full quantity.' );
+	$check( 1 === $remainingFor( $campaignProduct->id ), 'A legacy failed retry refusal leaves quota unchanged.' );
+	$dropOrder( $legacyFailed );
+
+	$setQuota( $campaignProduct->id, null );
+	$unlimitedOrder = $makeOrder( 'pending', 2 );
+	$created['orders'][] = $unlimitedOrder->get_id();
+	$unlimitedOrder->set_payment_method( $testGateway->id );
+	$unlimitedOrder->save();
+	$lifecycle->reserveClassicOrder( $unlimitedOrder->get_id(), [], $unlimitedOrder );
+	$check( '0' === (string) $unlimitedOrder->get_meta( QuotaLifecycle::QUOTA_REQUIRED_META, true ), 'An unlimited checkout records that no hold is required.' );
+	$check( 0 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'An unlimited checkout creates no ledger row.' );
+	$setQuota( $campaignProduct->id, 1 );
+	$lifecycle->rememberResumedOrder( $unlimitedOrder->get_id() );
+	$lifecycle->reserveClassicOrder( $unlimitedOrder->get_id(), [], $unlimitedOrder );
+	$check( 1 === $remainingFor( $campaignProduct->id ), 'A later finite edit does not retroactively charge an unlimited order.' );
+	$check( 0 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'A later finite edit leaves the unlimited order without a hold.' );
+	$dropOrder( $unlimitedOrder );
+	remove_filter( 'woocommerce_available_payment_gateways', $gatewayFilter );
+
+	// Woo resumes a pending order by deleting and recreating its lines. Re-key
+	// the existing hold to the new line instead of charging the same quantity
+	// again; if no current line can inherit it, release it.
+	$setQuota( $campaignProduct->id, 5 );
+	$mappingOrder = $makeOrder( 'pending', 2 );
+	$created['orders'][] = $mappingOrder->get_id();
+	$quota->reserve( $mappingOrder );
+	$mappingItem = current( $mappingOrder->get_items( 'line_item' ) );
+	$check( $mappingItem instanceof \WC_Order_Item_Product && 3 === $remainingFor( $campaignProduct->id ), 'The remap fixture held two units.' );
+	if ( $mappingItem instanceof \WC_Order_Item_Product ) {
+		$wpdb->update(
+			QuotaTable::name(),
+			[ 'item_id' => 999999 ],
+			[ 'order_id' => $mappingOrder->get_id(), 'refund_id' => 0 ],
+			[ '%d' ],
+			[ '%d', '%d' ]
+		);
+		$quota->reserve( $mappingOrder );
+		$mappingRows = $holdsFor( $mappingOrder->get_id() );
+		$check( 3 === $remainingFor( $campaignProduct->id ), 'Rebinding an existing hold does not deduct twice.' );
+		$check( (int) $mappingItem->get_id() === (int) ( $mappingRows[0]['item_id'] ?? 0 ), 'The existing hold follows the current order item ID.' );
+	}
+	$dropOrder( $mappingOrder );
+
+	$setQuota( $campaignProduct->id, 5 );
+	$orphanOrder = $makeOrder( 'pending', 2 );
+	$created['orders'][] = $orphanOrder->get_id();
+	$quota->reserve( $orphanOrder );
+	$orphanItem = current( $orphanOrder->get_items( 'line_item' ) );
+	if ( $orphanItem instanceof \WC_Order_Item_Product ) {
+		$wpdb->update(
+			QuotaTable::name(),
+			[ 'item_id' => 999998 ],
+			[ 'order_id' => $orphanOrder->get_id(), 'refund_id' => 0 ],
+			[ '%d' ],
+			[ '%d', '%d' ]
+		);
+		$orphanOrder->remove_item( (int) $orphanItem->get_id() );
+		$quota->reserve( $orphanOrder );
+		$orphanRows = $holdsFor( $orphanOrder->get_id() );
+		$check( 5 === $remainingFor( $campaignProduct->id ), 'An unmatched hold restores its still-held quantity.' );
+		$check( 1 === (int) ( $orphanRows[0]['released'] ?? 0 ), 'An unmatched hold is closed instead of being stranded.' );
+		$check( 0 === (int) ( $orphanRows[0]['quantity'] ?? 0 ), 'An unmatched hold no longer reserves quota.' );
+	}
+	$dropOrder( $orphanOrder );
+
+	// Admin item saves share the active-hold calculation with the final sync.
+	$setQuota( $campaignProduct->id, 5 );
+	$previewOrder = $makeOrder( 'pending', 1 );
+	$created['orders'][] = $previewOrder->get_id();
+	$quota->reserve( $previewOrder );
+	$previewItem = current( $previewOrder->get_items( 'line_item' ) );
+	$check( $previewItem instanceof \WC_Order_Item_Product, 'The admin preview fixture has an order item.' );
+	if ( $previewItem instanceof \WC_Order_Item_Product ) {
+		$previewRejected = false;
+		try {
+			$quota->previewItemChanges( $previewOrder, [ $previewItem->get_id() => 6 ] );
+		} catch ( QuotaUnavailable $error ) {
+			$previewRejected = true;
+		}
+		$check( $previewRejected, 'Admin preflight refuses an increase above remaining quota.' );
+		$check( 4 === $remainingFor( $campaignProduct->id ), 'A refused admin preflight leaves quota unchanged.' );
+		$quota->previewItemChanges( $previewOrder, [ $previewItem->get_id() => 2 ] );
+		$check( 4 === $remainingFor( $campaignProduct->id ), 'A fitting admin preflight does not write quota.' );
+
+		$secondPreviewItem = new \WC_Order_Item_Product();
+		$secondPreviewItem->set_product_id( $product->get_id() );
+		$secondPreviewItem->set_variation_id( 0 );
+		$secondPreviewItem->set_quantity( 1 );
+		$secondPreviewItem->set_name( $product->get_name() );
+		$secondPreviewItem->set_total( 90 );
+		$secondPreviewItem->add_meta_data( OrderAttribution::CAMPAIGN_ID, $campaignId );
+		$secondPreviewItem->add_meta_data( OrderAttribution::CAMPAIGN_PRODUCT_ID, $campaignProduct->id );
+		$secondPreviewItem->add_meta_data( OrderAttribution::CAMPAIGN_PRICE, '90' );
+		$secondPreviewItem->add_meta_data( OrderAttribution::BASE_PRICE, '100' );
+		$previewOrder->add_item( $secondPreviewItem );
+		$previewOrder->calculate_totals();
+		$previewOrder->save();
+		$quota->reserve( $previewOrder );
+		$check( 3 === $remainingFor( $campaignProduct->id ), 'The multi-line preview fixture held both units.' );
+		$previewItems = array_values( $previewOrder->get_items( 'line_item' ) );
+		$previewChanges = [];
+		foreach ( $previewItems as $previewLine ) {
+			$previewChanges[ $previewLine->get_id() ] = 3;
+		}
+		$multiPreviewRejected = false;
+		try {
+			$quota->previewItemChanges( $previewOrder, $previewChanges );
+		} catch ( QuotaUnavailable $error ) {
+			$multiPreviewRejected = true;
+		}
+		$check( $multiPreviewRejected, 'Admin preflight aggregates increases across lines of the same Campaign item.' );
+		$check( 3 === $remainingFor( $campaignProduct->id ), 'A refused multi-line preflight leaves quota unchanged.' );
+	}
+	$dropOrder( $previewOrder );
 
 	// A migrated positive limit stays review-gated until an explicit save.
 	$setQuota( $campaignProduct->id, 4, 1 );

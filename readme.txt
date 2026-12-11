@@ -169,6 +169,7 @@ No. External reports are designed around aggregate sales metrics and product per
 = Unreleased =
 * Campaign quantity now means remaining units: blank is unlimited, and zero is sold out.
 * Checkout reserves Campaign quota without scanning past orders; cancellations and restocking refunds return only the remaining held quantity.
+* Pending checkout retries and order-pay cannot bypass a recorded quota requirement; a released order item save does not reacquire quota.
 * Saving other Campaign changes preserves the current remaining quantity; removing and re-adding an item keeps its quota.
 * Legacy positive sales limits require a merchant to confirm the current remaining quantity before checkout.
 

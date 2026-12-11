@@ -40,8 +40,9 @@ final class Quota {
 	 * Normal checkout and explicit re-pay pass `false`: every attributed item
 	 * either keeps an existing hold (idempotent), re-acquires a released hold,
 	 * or creates a new hold when the Campaign product is currently limited.
-	 * Late/payment callbacks pass `true`, which only acts on released evidence
-	 * and is a no-op for an order that never held Campaign quota.
+	 * Late/payment callbacks pass `true`, which creates no new hold without
+	 * released evidence; existing legacy holds are still reconciled and orphaned
+	 * holds are returned to availability.
 	 *
 	 * @throws QuotaUnavailable When quota, eligibility or manual review blocks the amount.
 	 */
@@ -57,7 +58,7 @@ final class Quota {
 		// inside it happens after the product row locks and therefore sees the
 		// latest Campaign settings.
 		$ledger = $this->readLedger( $orderId, false );
-		if ( $releasedOnly && ! $this->ledgerHasReleasedHold( $ledger ) ) {
+		if ( $releasedOnly && ! $ledger['holds'] ) {
 			return;
 		}
 
@@ -78,7 +79,7 @@ final class Quota {
 				// (Classic) or by replacing lines from the cart (Store API). Move
 				// existing evidence to the current item IDs before deciding what
 				// still needs to be held, so a resumed order is not charged twice.
-				$this->reconcileItemIds( $orderId, $items, $ledger );
+				$this->reconcileItemIds( $orderId, $items, $ledger, $products );
 				$ledger = $this->readLedger( $orderId, true );
 
 				if ( $releasedOnly && ! $this->ledgerHasReleasedHold( $ledger ) ) {
@@ -249,7 +250,7 @@ final class Quota {
 				$products = $this->lockProductRows( $productIds );
 				$ledger   = $this->readLedger( $orderId, true );
 				$this->assertLockedProductIds( $ledger, $products );
-				$this->reconcileItemIds( $orderId, $items, $ledger );
+				$this->reconcileItemIds( $orderId, $items, $ledger, $products );
 				$ledger = $this->readLedger( $orderId, true );
 
 				$restore = [];
@@ -353,28 +354,24 @@ final class Quota {
 				$products = $this->lockProductRows( $productIds );
 				$ledger   = $this->readLedger( $orderId, true );
 				$this->assertLockedProductIds( $ledger, $products );
-				$this->reconcileItemIds( $orderId, $items, $ledger );
+				$this->reconcileItemIds( $orderId, $items, $ledger, $products );
 				$ledger = $this->readLedger( $orderId, true );
 
-				$hold = $ledger['holds'][ $itemId ] ?? null;
-				if ( null === $hold ) {
+				$change = $this->itemChange( $ledger['holds'][ $itemId ] ?? null, $quantity );
+				if ( null === $change ) {
+					// Released holds are evidence of a past reservation, not a
+					// request to reserve again. Re-payment owns reacquisition.
 					return;
 				}
-				$productId = (int) $hold['product_row_id'];
+
+				$productId = (int) $change['product_row_id'];
 				if ( $productId > 0 && ! array_key_exists( $productId, $products ) ) {
 					throw new \RuntimeException( 'Campaign quota changed while the order item was being updated.' );
 				}
-
 				$product  = $productId > 0 ? ( $products[ $productId ] ?? null ) : null;
-				$current  = max( 0, (int) $hold['quantity'] );
-				$refunded = max( 0, (int) $hold['refunded_quantity'] );
-				$released = 1 === (int) $hold['released'];
-				$newQty   = max( 0, $quantity );
-
-				// A refunded quantity is never held again on the same line.
-				$target = $newQty > 0 ? max( 0, $newQty - $refunded ) : 0;
-				$demand = $target - ( $released ? 0 : $current );
-				$closed = 0 === $newQty;
+				$target   = (int) $change['target'];
+				$demand   = (int) $change['demand'];
+				$closed   = (bool) $change['closed'];
 
 				if ( $demand > 0 ) {
 					if ( ! is_array( $product ) || null === $product['remaining_quantity'] ) {
@@ -384,40 +381,132 @@ final class Quota {
 						$target = 0;
 						$demand = 0;
 					} else {
-						if ( 'active' !== (string) $product['status'] ) {
-							throw new QuotaUnavailable(
-								esc_html__( 'This campaign item is no longer available.', 'now-campaign-storefronts' )
-							);
-						}
-						if ( 1 === (int) $product['quota_review_required'] ) {
-							throw new QuotaUnavailable(
-								esc_html__( 'Campaign quantities for this item are waiting for manual review.', 'now-campaign-storefronts' )
-							);
-						}
-						if ( null === $this->resolver->resolve( (int) $product['campaign_id'], $productId, (int) $product['product_id'], (int) $product['variation_id'] ) ) {
-							throw new QuotaUnavailable(
-								esc_html__( 'This campaign item is no longer eligible for the requested quantity.', 'now-campaign-storefronts' )
-							);
-						}
-						if ( $demand > (int) $product['remaining_quantity'] ) {
-							throw new QuotaUnavailable(
-								esc_html__( 'A campaign item no longer has enough remaining quantity.', 'now-campaign-storefronts' )
-							);
-						}
+						$this->assertProductIncrease( $productId, $product, $demand );
 						$this->decreaseProduct( $productId, $demand );
 					}
-				} elseif ( $demand < 0 ) {
-					if ( is_array( $product ) && null !== $product['remaining_quantity'] ) {
-						$this->increaseProduct( $productId, -$demand );
-					}
+				} elseif ( $demand < 0 && is_array( $product ) && null !== $product['remaining_quantity'] ) {
+					$this->increaseProduct( $productId, -$demand );
 				}
 
 				$newReleased = $closed ? 1 : 0;
-				if ( $current !== $target || $released !== ( 1 === $newReleased ) ) {
-					$this->updateHold( $orderId, $itemId, $target, $refunded, $newReleased );
+				if ( (int) $change['current'] !== $target || $closed ) {
+					$this->updateHold( $orderId, $itemId, $target, (int) $change['refunded'], $newReleased );
 				}
 			}
 		);
+	}
+
+	/**
+	 * Check all proposed administrator line quantities before WooCommerce writes.
+	 *
+	 * This uses the same active-hold calculation as syncItem() but aggregates
+	 * increases per Campaign product, so a multi-line save cannot consume more
+	 * than one row's remaining quantity. Released holds are ignored.
+	 *
+	 * @param array<int|string, int|string> $quantities Item ID => new quantity.
+	 * @throws QuotaUnavailable When any increase is not allowed.
+	 */
+	public function previewItemChanges( \WC_Order $order, array $quantities ): void {
+		$orderId = (int) $order->get_id();
+		if ( $orderId <= 0 || ! $quantities ) {
+			return;
+		}
+
+		$ledger = $this->readLedger( $orderId, false );
+		if ( ! $ledger['holds'] ) {
+			return;
+		}
+		$productIds = [];
+		foreach ( $ledger['holds'] as $hold ) {
+			$productIds[] = (int) $hold['product_row_id'];
+		}
+
+		$this->transaction(
+			function () use ( $orderId, $quantities, $productIds ): void {
+				$products = $this->lockProductRows( $productIds );
+				$ledger   = $this->readLedger( $orderId, true );
+				$this->assertLockedProductIds( $ledger, $products );
+
+				$required = [];
+				foreach ( $quantities as $itemId => $quantity ) {
+					$itemId = (int) $itemId;
+					if ( $itemId <= 0 ) {
+						continue;
+					}
+					$change = $this->itemChange( $ledger['holds'][ $itemId ] ?? null, (int) $quantity );
+					if ( null === $change || (int) $change['demand'] <= 0 ) {
+						continue;
+					}
+					$productId = (int) $change['product_row_id'];
+					$product   = $productId > 0 ? ( $products[ $productId ] ?? null ) : null;
+					if ( ! is_array( $product ) || null === $product['remaining_quantity'] ) {
+						continue;
+					}
+					$required[ $productId ] = ( $required[ $productId ] ?? 0 ) + (int) $change['demand'];
+				}
+
+				foreach ( $required as $productId => $demand ) {
+					$product = $products[ $productId ] ?? null;
+					if ( is_array( $product ) && null !== $product['remaining_quantity'] ) {
+						$this->assertProductIncrease( (int) $productId, $product, (int) $demand );
+					}
+				}
+			}
+		);
+	}
+
+	/**
+	 * Build the one quantity change used by both sync and preview.
+	 *
+	 * A released hold is deliberately null: saving an order line is not a new
+	 * payment and must never reserve the same line again.
+	 *
+	 * @param array<string, mixed>|null $hold Locked hold row.
+	 * @return array{product_row_id:int, current:int, refunded:int, target:int, demand:int, closed:bool}|null
+	 */
+	private function itemChange( ?array $hold, int $quantity ): ?array {
+		if ( null === $hold || 1 === (int) $hold['released'] ) {
+			return null;
+		}
+		$current  = max( 0, (int) $hold['quantity'] );
+		$refunded = max( 0, (int) $hold['refunded_quantity'] );
+		$newQty   = max( 0, $quantity );
+		$target   = $newQty > 0 ? max( 0, $newQty - $refunded ) : 0;
+		return [
+			'product_row_id' => (int) $hold['product_row_id'],
+			'current'        => $current,
+			'refunded'       => $refunded,
+			'target'         => $target,
+			'demand'         => $target - $current,
+			'closed'         => 0 === $newQty,
+		];
+	}
+
+	/**
+	 * @param array<string, mixed> $product Locked finite Campaign product row.
+	 * @throws QuotaUnavailable When the row cannot cover the demand.
+	 */
+	private function assertProductIncrease( int $productId, array $product, int $demand ): void {
+		if ( 'active' !== (string) $product['status'] ) {
+			throw new QuotaUnavailable(
+				esc_html__( 'This campaign item is no longer available.', 'now-campaign-storefronts' )
+			);
+		}
+		if ( 1 === (int) $product['quota_review_required'] ) {
+			throw new QuotaUnavailable(
+				esc_html__( 'Campaign quantities for this item are waiting for manual review.', 'now-campaign-storefronts' )
+			);
+		}
+		if ( null === $this->resolver->resolve( (int) $product['campaign_id'], $productId, (int) $product['product_id'], (int) $product['variation_id'] ) ) {
+			throw new QuotaUnavailable(
+				esc_html__( 'This campaign item is no longer eligible for the requested quantity.', 'now-campaign-storefronts' )
+			);
+		}
+		if ( $demand > (int) $product['remaining_quantity'] ) {
+			throw new QuotaUnavailable(
+				esc_html__( 'A campaign item no longer has enough remaining quantity.', 'now-campaign-storefronts' )
+			);
+		}
 	}
 
 	/**
@@ -457,8 +546,9 @@ final class Quota {
 	 *
 	 * @param array<int, array<string, int>> $items Current order item facts.
 	 * @param array{holds: array<int, array<string, mixed>>, refunds: array<int, array<int, array<string, mixed>>>} $ledger Locked ledger rows.
+	 * @param array<int, array<string, mixed>|null> $products Locked product rows.
 	 */
-	private function reconcileItemIds( int $orderId, array $items, array $ledger ): void {
+	private function reconcileItemIds( int $orderId, array $items, array $ledger, array $products ): void {
 		$currentIds = array_fill_keys( array_keys( $items ), true );
 		$orphans    = [];
 		foreach ( $ledger['holds'] as $itemId => $hold ) {
@@ -468,6 +558,8 @@ final class Quota {
 			$productId = (int) $hold['product_row_id'];
 			if ( $productId > 0 ) {
 				$orphans[ $productId ][] = $hold;
+			} else {
+				$this->releaseOrphanHold( $orderId, (int) $itemId, $hold, $products );
 			}
 		}
 		if ( ! $orphans ) {
@@ -486,22 +578,43 @@ final class Quota {
 		}
 
 		foreach ( $orphans as $productId => $productOrphans ) {
-			if ( empty( $targets[ $productId ] ) ) {
-				continue;
-			}
 			usort( $productOrphans, static fn( array $a, array $b ): int => (int) $a['item_id'] <=> (int) $b['item_id'] );
-			sort( $targets[ $productId ] );
+			$productTargets = $targets[ $productId ] ?? [];
+			sort( $productTargets );
 			foreach ( $productOrphans as $index => $orphan ) {
-				if ( ! isset( $targets[ $productId ][ $index ] ) ) {
-					break;
-				}
 				$from = (int) $orphan['item_id'];
-				$to   = (int) $targets[ $productId ][ $index ];
+				if ( ! isset( $productTargets[ $index ] ) ) {
+					// The original line no longer exists and no current line can
+					// inherit its hold. Return the still-held units instead of
+					// permanently stranding Campaign quota.
+					$this->releaseOrphanHold( $orderId, $from, $orphan, $products );
+					continue;
+				}
+				$to = $productTargets[ $index ];
 				if ( $from !== $to ) {
 					$this->moveLedgerItem( $orderId, $from, $to );
 				}
 			}
 		}
+	}
+
+	/**
+	 * Close an unmatched hold and restore its still-held quantity.
+	 *
+	 * @param array<string, mixed>                  $hold     Orphan hold row.
+	 * @param array<int, array<string, mixed>|null> $products Locked product rows.
+	 */
+	private function releaseOrphanHold( int $orderId, int $itemId, array $hold, array $products ): void {
+		if ( 1 === (int) $hold['released'] ) {
+			return;
+		}
+		$productId = (int) $hold['product_row_id'];
+		$quantity  = max( 0, (int) $hold['quantity'] );
+		$product   = $productId > 0 ? ( $products[ $productId ] ?? null ) : null;
+		if ( $quantity > 0 && is_array( $product ) && null !== $product['remaining_quantity'] ) {
+			$this->increaseProduct( $productId, $quantity );
+		}
+		$this->updateHold( $orderId, $itemId, 0, max( 0, (int) $hold['refunded_quantity'] ), 1 );
 	}
 
 	/**
@@ -584,11 +697,6 @@ final class Quota {
 		} elseif ( $delta > 0 ) {
 			// The locked row, not a non-locking resolver read, confirms the
 			// state used for the final quantity decision.
-			if ( 'active' !== (string) $product['status'] ) {
-				throw new QuotaUnavailable(
-					esc_html__( 'This campaign item is no longer available.', 'now-campaign-storefronts' )
-				);
-			}
 			if ( $isNew
 				&& ( (int) $product['campaign_id'] !== (int) $item['campaign_id']
 					|| (int) $product['product_id'] !== (int) $item['product_id']
@@ -597,20 +705,7 @@ final class Quota {
 					esc_html__( 'Campaign order item data is incomplete.', 'now-campaign-storefronts' )
 				);
 			}
-			if ( 1 === (int) $product['quota_review_required'] ) {
-				throw new QuotaUnavailable(
-					esc_html__( 'Campaign quantities for this item are waiting for manual review.', 'now-campaign-storefronts' )
-				);
-			}
-
-			$campaignId  = $isNew ? (int) $item['campaign_id'] : (int) $product['campaign_id'];
-			$expectedId  = $isNew ? (int) $item['product_id'] : (int) $product['product_id'];
-			$variationId = $isNew ? (int) $item['variation_id'] : (int) $product['variation_id'];
-			if ( null === $this->resolver->resolve( $campaignId, $productId, $expectedId, $variationId ) ) {
-				throw new QuotaUnavailable(
-					esc_html__( 'This campaign item is no longer eligible for the requested quantity.', 'now-campaign-storefronts' )
-				);
-			}
+			$this->assertProductIncrease( $productId, $product, $delta );
 		}
 
 		return [

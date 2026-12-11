@@ -17,17 +17,23 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Every entry point calls the same Quota operations. Quantity is reserved only
  * once WooCommerce has a persisted order, released when WooCommerce settles the
  * order as cancelled/failed (or returns a stock-reduced order to pending), and
- * re-acquired only when the ledger has released evidence for the order.
+ * re-acquired from the recorded requirement or released ledger evidence.
  *
  * When the schema upgrade failed, no ledger call is made and attributed carts
  * and orders are refused instead of being allowed through as ordinary sales.
  */
 final class QuotaLifecycle {
+	/**
+	 * Order evidence written when a new attributed order is first evaluated.
+	 * Missing means a legacy order, which must not be retroactively debited.
+	 */
+	public const QUOTA_REQUIRED_META = '_nowcastf_quota_required';
+
 	/** @var int Order being resumed by classic checkout; its items are re-created. */
 	private int $resumingOrderId = 0;
 
-	/** @var array<int, string> Status of each order resumed in this request. */
-	private array $resumedStatuses = [];
+	/** @var array<int, bool> Orders resumed in this request. */
+	private array $resumedOrders = [];
 
 	/** @var array<int, array{status: string, order_pay: bool}> Store API state before pending. */
 	private array $storeApiRequests = [];
@@ -78,9 +84,9 @@ final class QuotaLifecycle {
 	 */
 	public function reserveClassicOrder( $orderId, $postedData, $order ): void {
 		$orderId       = absint( $orderId );
-		$resumedStatus = $this->resumedStatuses[ $orderId ] ?? null;
+		$wasResumed    = isset( $this->resumedOrders[ $orderId ] );
 		$this->resumingOrderId = 0;
-		unset( $this->resumedStatuses[ $orderId ] );
+		unset( $this->resumedOrders[ $orderId ] );
 
 		if ( ! $order instanceof \WC_Order ) {
 			$order = wc_get_order( $orderId );
@@ -88,16 +94,18 @@ final class QuotaLifecycle {
 		if ( ! $order instanceof \WC_Order || ! $this->hasAttributedItems( $order ) ) {
 			return;
 		}
+		if ( ! $wasResumed ) {
+			$this->rememberQuotaRequirement( $order );
+		}
 		// WC_Checkout::process_order_payment re-reads available gateways and
 		// silently returns when the selected method disappeared. Do not create a
 		// hold for a payment that native code will not dispatch.
 		if ( $order->needs_payment() && ! $this->chosenGatewayAvailable( $order ) ) {
 			return;
 		}
-		$releasedOnly = null === $resumedStatus ? false : ( 'failed' !== $resumedStatus );
 		try {
 			$this->assertQuotaAvailable();
-			$this->quota->reserve( $order, $releasedOnly );
+			$this->quota->reserve( $order, $this->useReleasedOnly( $order ) );
 		} catch ( QuotaUnavailable $error ) {
 			$this->releaseNativeCheckoutState( $order );
 			throw $error;
@@ -115,17 +123,19 @@ final class QuotaLifecycle {
 		if ( ! $this->hasAttributedItems( $order ) ) {
 			return;
 		}
-		// Checkout.php sets the order to pending before this action, so the
-		// pre-transition status captured from the native update hook is the only
-		// reliable signal. A checkout-draft is a new placement; pending is an
-		// existing placed order (Checkout retry or checkout/{id} order-pay) and
-		// must not be retro-debited; failed is an explicit retry.
+		// Checkout.php sets the order to pending before this action. The
+		// pre-transition status captured by the update hook distinguishes a new
+		// placement (checkout-draft) from an existing placed order. New
+		// placements record whether quota is required; pending and order-pay
+		// reuse that evidence so legacy orders are not retroactively debited.
 		$preStatus    = null === $request ? '' : $request['status'];
-		$orderPay     = null !== $request && $request['order_pay'];
-		$releasedOnly = $orderPay ? 'failed' !== $preStatus : 'pending' === $preStatus;
+		$newPlacement = null !== $request && ! $request['order_pay'] && 'pending' !== $preStatus;
+		if ( $newPlacement ) {
+			$this->rememberQuotaRequirement( $order );
+		}
 		try {
 			$this->assertQuotaAvailable();
-			$this->quota->reserve( $order, $releasedOnly );
+			$this->quota->reserve( $order, $this->useReleasedOnly( $order ) );
 		} catch ( QuotaUnavailable $error ) {
 			// Store API releases native stock and coupon holds for an order that
 			// did not move past payment, so only the quota decision is ours.
@@ -162,7 +172,7 @@ final class QuotaLifecycle {
 		if ( ! isset( $available[ $method ] ) ) {
 			return;
 		}
-		$releasedOnly = ! $order->has_status( 'failed' );
+		$releasedOnly = $this->useReleasedOnly( $order );
 		try {
 			$this->assertQuotaAvailable();
 			$this->quota->reserve( $order, $releasedOnly );
@@ -179,9 +189,8 @@ final class QuotaLifecycle {
 		if ( $orderId <= 0 ) {
 			return;
 		}
-		$order = wc_get_order( $orderId );
-		$this->resumedStatuses[ $orderId ] = $order instanceof \WC_Order ? $order->get_status() : 'pending';
-		$this->resumingOrderId            = $orderId;
+		$this->resumedOrders[ $orderId ] = true;
+		$this->resumingOrderId           = $orderId;
 	}
 
 	/**
@@ -273,41 +282,20 @@ final class QuotaLifecycle {
 		if ( ! $order instanceof \WC_Order ) {
 			return;
 		}
-		$required = [];
+		$changes = [];
 		foreach ( $items['order_item_id'] as $itemId ) {
 			$itemId = absint( $itemId );
-			$item   = $order->get_item( $itemId );
-			if ( ! $item instanceof \WC_Order_Item_Product ) {
+			if ( $itemId <= 0 || ! array_key_exists( $itemId, $postedQuantities ) ) {
 				continue;
 			}
-			$campaignProductId = absint( $item->get_meta( OrderAttribution::CAMPAIGN_PRODUCT_ID, true ) );
-			if ( $campaignProductId <= 0 ) {
-				continue;
-			}
-			$oldQuantity = max( 0, (int) $item->get_quantity() );
-			$newQuantity = array_key_exists( $itemId, $postedQuantities ) ? max( 0, (int) $postedQuantities[ $itemId ] ) : $oldQuantity;
-			if ( $newQuantity <= $oldQuantity ) {
-				continue;
-			}
-			$required[ $campaignProductId ] = ( $required[ $campaignProductId ] ?? 0 ) + ( $newQuantity - $oldQuantity );
+			$changes[ $itemId ] = max( 0, (int) $postedQuantities[ $itemId ] );
 		}
-		if ( ! $required ) {
+		if ( ! $changes ) {
 			return;
 		}
 		try {
 			$this->assertQuotaAvailable();
-			foreach ( $required as $campaignProductId => $extra ) {
-				$campaignProduct = $this->campaignProducts->find( $campaignProductId );
-				if ( ! $campaignProduct instanceof CampaignProduct || $campaignProduct->isRemoved() ) {
-					throw new QuotaUnavailable( esc_html__( 'A campaign item in this order is no longer available.', 'now-campaign-storefronts' ) );
-				}
-				if ( $campaignProduct->quotaReviewRequired ) {
-					throw new QuotaUnavailable( esc_html__( 'A campaign item in this order is awaiting a quota review and cannot be increased yet.', 'now-campaign-storefronts' ) );
-				}
-				if ( null !== $campaignProduct->remainingQuantity && $extra > $campaignProduct->remainingQuantity ) {
-					throw new QuotaUnavailable( esc_html__( 'A campaign item in this order has reached its campaign limit. The quantity was not changed.', 'now-campaign-storefronts' ) );
-				}
-			}
+			$this->quota->previewItemChanges( $order, $changes );
 		} catch ( QuotaUnavailable $error ) {
 			wp_send_json_error( [ 'error' => esc_html( $error->getMessage() ) ] );
 		} catch ( \Throwable $error ) {
@@ -337,7 +325,7 @@ final class QuotaLifecycle {
 			$this->abortAdminItemEdit( $order, esc_html( $error->getMessage() ) );
 		} catch ( \Throwable $error ) {
 			$this->log( $error );
-			$this->abortAdminItemEdit( $order, __( 'Campaign availability could not be updated. The quantity was not changed.', 'now-campaign-storefronts' ) );
+			$this->abortAdminItemEdit( $order, __( 'Campaign availability changed while the order was being saved. Review the order before retrying.', 'now-campaign-storefronts' ) );
 		}
 	}
 
@@ -393,9 +381,10 @@ final class QuotaLifecycle {
 			return;
 		}
 		try {
-			// releasedOnly keeps ordinary pending/paid orders that were created
-			// while unlimited from being retroactively debited.
-			$this->quota->reserve( $order, true );
+			// Marked required orders must revalidate their full quantity; unlimited
+			// and legacy orders only reuse released evidence so they are never
+			// retroactively debited.
+			$this->quota->reserve( $order, $this->useReleasedOnly( $order ) );
 		} catch ( QuotaUnavailable $error ) {
 			$this->recordFailure( $order, $error, __( 'Campaign quota could not be re-acquired after a late payment notification.', 'now-campaign-storefronts' ) );
 		} catch ( \Throwable $error ) {
@@ -408,6 +397,71 @@ final class QuotaLifecycle {
 		if ( null === $this->quota ) {
 			throw new QuotaUnavailable( esc_html__( 'Campaign availability cannot be verified right now. Please try again later.', 'now-campaign-storefronts' ) );
 		}
+	}
+
+	/**
+	 * Persist whether this newly evaluated order needs Campaign quota.
+	 *
+	 * A finite/removed/review-gated line needs a hold. An attributed order with
+	 * only unlimited lines is marked exempt so a later quota edit cannot debit it
+	 * retroactively. Legacy orders have no marker and are never retro-debited.
+	 */
+	private function rememberQuotaRequirement( \WC_Order $order ): void {
+		if ( $order->meta_exists( self::QUOTA_REQUIRED_META ) ) {
+			return;
+		}
+		$required = $this->quotaRequirement( $order );
+		if ( null === $required ) {
+			return;
+		}
+		$order->update_meta_data( self::QUOTA_REQUIRED_META, $required ? '1' : '0' );
+		$order->save_meta_data();
+	}
+
+	/**
+	 * @return bool|null True when a hold is required, false when all attributed
+	 *                   lines are unlimited, null when the order is ordinary.
+	 */
+	private function quotaRequirement( \WC_Order $order ): ?bool {
+		$attributed = false;
+		foreach ( $order->get_items( 'line_item' ) as $item ) {
+			if ( ! $item instanceof \WC_Order_Item_Product ) {
+				continue;
+			}
+			$campaignId        = absint( $item->get_meta( OrderAttribution::CAMPAIGN_ID, true ) );
+			$campaignProductId = absint( $item->get_meta( OrderAttribution::CAMPAIGN_PRODUCT_ID, true ) );
+			if ( $campaignId <= 0 && $campaignProductId <= 0 ) {
+				continue;
+			}
+			$attributed = true;
+			if ( $campaignId <= 0 || $campaignProductId <= 0 ) {
+				return true;
+			}
+			$product = $this->campaignProducts->find( $campaignProductId, true );
+			if ( ! $product instanceof CampaignProduct
+				|| $product->isRemoved()
+				|| $product->quotaReviewRequired
+				|| null !== $product->remainingQuantity ) {
+				return true;
+			}
+		}
+		return $attributed ? false : null;
+	}
+
+	/**
+	 * Missing evidence is a legacy order; marked-exempt orders use the
+	 * released-only path. Only an explicit required marker or a legacy failed
+	 * retry asks for a full hold.
+	 */
+	private function useReleasedOnly( \WC_Order $order ): bool {
+		$marker = (string) $order->get_meta( self::QUOTA_REQUIRED_META, true );
+		if ( '' !== $marker ) {
+			return '1' !== $marker;
+		}
+		// Legacy orders have no evidence. A failed retry is the one native path
+		// that can explicitly resume payment and must revalidate in full; other
+		// legacy statuses stay uncharged rather than being retroactively debited.
+		return ! $order->has_status( 'failed' );
 	}
 
 	private function hasAttributedItems( \WC_Order $order ): bool {
