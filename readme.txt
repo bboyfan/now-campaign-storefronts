@@ -3,7 +3,7 @@ Contributors: bboyfan
 Tags: woocommerce, group buy, bulk discount, influencer, landing page
 Requires at least: 6.5
 Tested up to: 7.2
-Stable tag: 1.4.7
+Stable tag: 1.4.8
 Requires PHP: 8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -166,7 +166,9 @@ No. External reports are designed around aggregate sales metrics and product per
 
 == Changelog ==
 
-= Unreleased =
+= 1.4.8 =
+* Added four MCP abilities for the official WordPress MCP Adapter default server: campaign listing, campaign detail, targeted campaign product updates, and targeted section patches.
+* MCP access requires `manage_woocommerce` plus `edit_post` access for the exact campaign. Product updates preserve omitted rows, row identities, and Campaign quota state; section updates cannot create, delete, or bulk-replace sections.
 * The Campaign editor sidebar introduces NOW Store, a platform for building your own branded storefront.
 
 = 1.4.7 =

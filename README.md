@@ -78,6 +78,19 @@ NOW Campaign Storefronts = campaign context + campaign price + attribution + rep
 5. Set Campaign Prices and, optionally, Campaign Bulk Pricing quantity tiers.
 6. Configure content and presentation, then publish.
 
+## MCP abilities
+
+Sites running the official WordPress MCP Adapter default server can discover four NOW Campaign Storefronts abilities under the `nowcampaign` category:
+
+- `nowcampaign/list-campaigns` lists editable campaigns.
+- `nowcampaign/get-campaign` returns one campaign with its sections, campaign products, and current Campaign quota state.
+- `nowcampaign/set-campaign-products` updates or inserts only the supplied campaign products.
+- `nowcampaign/update-sections` patches one existing campaign section.
+
+These abilities are discoverable through MCP but are not anonymous endpoints. Every call requires the `manage_woocommerce` capability, and campaign reads and writes additionally require WordPress `edit_post` access to that exact campaign. WordPress versions without the Abilities API simply register nothing.
+
+`set-campaign-products` and `update-sections` are targeted patches: omitted products and sections are left untouched, omitted optional fields keep their current values, and existing row IDs are preserved. Campaign quota state is returned read-only and is preserved by price and content edits. Neither ability changes WooCommerce catalog prices. Sections cannot be created, deleted, or bulk-replaced through MCP.
+
 ## Development
 
 The plugin uses a PSR-4-style `Bboyfan\NowCampaignStorefronts\` namespace and includes a runtime fallback autoloader. `composer.json` is included so the source can be inspected and worked on with Composer-based tooling.

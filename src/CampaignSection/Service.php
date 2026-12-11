@@ -60,6 +60,69 @@ final class Service {
 		return $keyMap;
 	}
 
+	/**
+	 * Patches one existing section inside the target campaign.
+	 *
+	 * Omitted fields, the section identity, and product assignments are kept.
+	 */
+	public function patch( int $campaignId, int $sectionId, array $patch, bool $notify = true ): CampaignSection {
+		if ( ! $this->campaigns->find( $campaignId ) ) {
+			throw new \InvalidArgumentException( 'Campaign does not exist.' );
+		}
+
+		$section = $this->repository->find( $sectionId );
+		if ( ! $section || $section->campaignId !== $campaignId ) {
+			throw new \InvalidArgumentException( 'Campaign section does not exist.' );
+		}
+
+		$data = [];
+		if ( array_key_exists( 'title', $patch ) ) {
+			$data['title'] = sanitize_text_field( (string) $patch['title'] );
+		}
+		if ( array_key_exists( 'description', $patch ) ) {
+			$data['description'] = wp_kses_post( (string) $patch['description'] );
+		}
+		if ( array_key_exists( 'image_id', $patch ) ) {
+			$data['image_id'] = absint( $patch['image_id'] );
+		}
+		if ( array_key_exists( 'layout', $patch ) ) {
+			if ( ! in_array( (string) $patch['layout'], CampaignSection::layouts(), true ) ) {
+				throw new \InvalidArgumentException( 'Unsupported Campaign section layout.' );
+			}
+			$data['layout'] = (string) $patch['layout'];
+		}
+		if ( array_key_exists( 'status', $patch ) ) {
+			if ( ! in_array( (string) $patch['status'], [ 'active', 'paused' ], true ) ) {
+				throw new \InvalidArgumentException( 'Campaign section status must be active or paused.' );
+			}
+			$data['status'] = (string) $patch['status'];
+		}
+		if ( array_key_exists( 'display_order', $patch ) ) {
+			$data['display_order'] = absint( $patch['display_order'] );
+		}
+		foreach ( [ 'title_color', 'copy_color', 'cta_bg_color', 'cta_text_color' ] as $colorKey ) {
+			if ( array_key_exists( $colorKey, $patch ) ) {
+				$data[ $colorKey ] = sanitize_hex_color( (string) $patch[ $colorKey ] ) ?: '';
+			}
+		}
+
+		if ( ! $data ) {
+			throw new \InvalidArgumentException( 'At least one supported Campaign section field is required.' );
+		}
+
+		$this->repository->patch( $sectionId, $campaignId, $data );
+		clean_post_cache( $campaignId );
+		if ( $notify ) {
+			do_action( 'nowcastf_sections_updated', $campaignId );
+		}
+
+		$updated = $this->repository->find( $sectionId );
+		if ( ! $updated ) {
+			throw new \RuntimeException( 'Unable to reload the Campaign section.' );
+		}
+		return $updated;
+	}
+
 	public function ensureDefault( int $campaignId ): int {
 		$sections = $this->repository->forCampaign( $campaignId );
 		if ( $sections ) {

@@ -25,6 +25,7 @@ use Bboyfan\NowCampaignStorefronts\Cart\CartService;
 use Bboyfan\NowCampaignStorefronts\Cart\CartValidator;
 use Bboyfan\NowCampaignStorefronts\Install\Migrator;
 use Bboyfan\NowCampaignStorefronts\Integration\Bricks\BricksIntegration;
+use Bboyfan\NowCampaignStorefronts\Integration\Mcp\McpAbilities;
 use Bboyfan\NowCampaignStorefronts\Order\OrderAttribution;
 use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
 use Bboyfan\NowCampaignStorefronts\Order\QuotaLifecycle;
@@ -105,6 +106,7 @@ final class Plugin {
 		$campaignDuplicator = new CampaignDuplicator( $campaigns, $campaignSections, $campaignProducts, $reportShare );
 
 		( new QuotaLifecycle( $quota ) )->register();
+		( new McpAbilities( $campaignSections, $campaignProducts, $campaignProductService, $campaignSectionService ) )->register();
 		( new CartPriceApplier( $priceResolver, $bulkPricing ) )->register();
 		( new CartValidator( $priceResolver, $products, $stock ) )->register();
 		( new AjaxController( $cart ) )->register();

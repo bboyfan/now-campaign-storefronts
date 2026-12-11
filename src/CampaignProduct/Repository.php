@@ -214,6 +214,73 @@ final class Repository {
 	}
 
 	/**
+	 * Updates or inserts only the supplied saleable products inside the caller's transaction.
+	 *
+	 * Rows are locked in primary-key order before reads and writes so this
+	 * shares the canonical Campaign Product lock order. Existing rows keep
+	 * their IDs, quota state, and ledger identity; rows outside the batch are
+	 * untouched. remaining_quantity and quota_review_required are never part
+	 * of this partial update.
+	 */
+	public function upsertForCampaign( int $campaignId, array $rows ): array {
+		global $wpdb;
+		$table = Table::name();
+		$now   = current_time( 'mysql', true );
+		$saved = [];
+		$existingById = [];
+		foreach ( $this->lockForCampaign( $campaignId ) as $item ) {
+			$existingById[ $item->id ] = true;
+		}
+
+		foreach ( $rows as $row ) {
+			$data = [
+				'section_id'     => (int) ( $row['section_id'] ?? 0 ),
+				'campaign_price' => (string) $row['campaign_price'],
+				'campaign_copy'  => (string) ( $row['campaign_copy'] ?? '' ),
+				'status'         => (string) $row['status'],
+				'display_order'  => (int) ( $row['display_order'] ?? 0 ),
+				'updated_at'     => $now,
+			];
+			$id = (int) ( $row['id'] ?? 0 );
+
+			if ( $id > 0 && isset( $existingById[ $id ] ) ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Direct custom-table update; values are prepared.
+				$result = $wpdb->update(
+					$table,
+					$data,
+					[ 'id' => $id, 'campaign_id' => $campaignId ],
+					[ '%d', '%s', '%s', '%s', '%d', '%s' ],
+					[ '%d', '%d' ]
+				);
+				if ( false === $result ) {
+					throw new \RuntimeException( 'Could not update campaign product.' );
+				}
+			} else {
+				$id = 0;
+				$data['campaign_id']  = $campaignId;
+				$data['product_id']   = (int) $row['product_id'];
+				$data['variation_id'] = (int) $row['variation_id'];
+				$data['created_at']   = $now;
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Direct custom-table insert; values are prepared.
+				$result = $wpdb->insert(
+					$table,
+					$data,
+					[ '%d', '%s', '%s', '%s', '%d', '%s', '%d', '%d', '%d', '%s' ]
+				);
+				if ( false === $result || (int) $wpdb->insert_id <= 0 ) {
+					throw new \RuntimeException( 'Could not create campaign product.' );
+				}
+				$id = (int) $wpdb->insert_id;
+			}
+
+			$row['id'] = $id;
+			$saved[]   = $row;
+		}
+
+		return $saved;
+	}
+
+	/**
 	 * Permanently purge a Campaign's product rows and their quota ledger.
 	 *
 	 * WooCommerce order attribution is untouched, so old orders keep their

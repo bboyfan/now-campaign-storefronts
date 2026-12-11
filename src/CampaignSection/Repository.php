@@ -205,6 +205,47 @@ final class Repository {
 		}
 	}
 
+	/**
+	 * Updates only the supplied fields of one section inside the campaign.
+	 */
+	public function patch( int $id, int $campaignId, array $data ): void {
+		$allowed = [
+			'title',
+			'description',
+			'image_id',
+			'layout',
+			'status',
+			'display_order',
+			'title_color',
+			'copy_color',
+			'cta_bg_color',
+			'cta_text_color',
+		];
+		$data = array_intersect_key( $data, array_flip( $allowed ) );
+		if ( ! $data ) {
+			throw new \InvalidArgumentException( 'No Campaign section fields to update.' );
+		}
+		$data['updated_at'] = current_time( 'mysql', true );
+
+		$formats = [];
+		foreach ( array_keys( $data ) as $key ) {
+			$formats[] = in_array( $key, [ 'image_id', 'display_order' ], true ) ? '%d' : '%s';
+		}
+
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Direct custom-table update; values are prepared.
+		$result = $wpdb->update(
+			Table::name(),
+			$data,
+			[ 'id' => $id, 'campaign_id' => $campaignId ],
+			$formats,
+			[ '%d', '%d' ]
+		);
+		if ( false === $result ) {
+			throw new \RuntimeException( 'Unable to update the Campaign section.' );
+		}
+	}
+
 	public function createDefault( int $campaignId ): int {
 		global $wpdb;
 		$now = current_time( 'mysql', true );

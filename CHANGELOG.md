@@ -2,9 +2,16 @@
 
 All notable changes to NOW Campaign Storefronts for WooCommerce are documented here. Historical entries retain their release-time names.
 
-## Unreleased
+## 1.4.8 — 2026-12-11
 
+### Added
+
+- NOW Campaign Storefronts now exposes four MCP abilities through the official WordPress MCP Adapter default server: campaign listing, campaign detail, targeted campaign product updates, and targeted section patches. Each ability enforces `manage_woocommerce` plus `edit_post` access for the exact campaign.
 - The Campaign editor sidebar introduces NOW Store, a platform for building your own branded storefront.
+
+### Changed
+
+- MCP product updates preserve omitted products, omitted optional fields, row identities, and Campaign quota state. MCP section updates change one existing section and cannot create, delete, or bulk-replace sections.
 
 ## 1.4.7 — 2026-12-11
 
