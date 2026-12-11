@@ -166,15 +166,14 @@ No. External reports are designed around aggregate sales metrics and product per
 
 == Changelog ==
 
-= Unreleased =
-* Campaign quantity now means remaining units: blank is unlimited, and zero is sold out.
-* Checkout keeps per-line quota evidence, including units accepted while a Campaign was unlimited; a later quota edit does not retroactively charge them.
-* Pending checkout retries and order-pay revalidate every current line. Cancellation restores only the active debit, and a late payment re-acquires only released debit evidence, so historical orders are not retro-debited.
-* Order lines are rebound after WooCommerce rebuilds them only by the exact cart identity and Campaign product; unmatched holds release their active debit once and never transfer refund evidence.
-* A released order item save does not reacquire quota. Saving other Campaign changes preserves the current remaining quantity; removing and re-adding an item keeps its quota.
-* Legacy positive sales limits require a merchant to confirm the current remaining quantity before checkout.
-
 = 1.4.7 =
+* Campaign quantity now means units remaining: blank is unlimited, and zero is sold out. Regular store sales still use WooCommerce inventory without consuming Campaign quota.
+* Checkout reserves Campaign quantity without scanning past orders; failed, cancelled, and restocking refunds return only what the order still holds.
+* Each order line keeps its own quota evidence, including units accepted while the Campaign product was unlimited, so a later quota edit does not retroactively charge them.
+* Pending checkout retries and order-pay revalidate every current line; a late payment re-acquires only released evidence, so historical orders are not retro-debited.
+* Rebuilt order lines are matched only by the exact WooCommerce cart identity and Campaign product; unmatched holds release their active quantity once and never transfer refund evidence.
+* Saving a released order item does not reacquire quota; saving other Campaign changes preserves the current remaining quantity, and removing and re-adding an item keeps its quota.
+* Legacy positive sales limits require a merchant to confirm the current remaining quantity before checkout.
 * Added per-Campaign-product quantity limits with cart, checkout, Store API, legacy order and HPOS enforcement.
 * Added immediate pause/resume controls for campaign sales while preserving historical attribution.
 * Added cancelled and refunded order counts to campaign reports.

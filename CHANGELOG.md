@@ -2,18 +2,7 @@
 
 All notable changes to NOW Campaign Storefronts for WooCommerce are documented here. Historical entries retain their release-time names.
 
-## Unreleased
-
-- Campaign quantity now means units remaining: blank is unlimited, and zero is sold out. Regular store sales still use WooCommerce inventory without consuming Campaign quota.
-- Checkout reserves Campaign quota without scanning past orders. Failure, cancellation, and refunds that explicitly restock units return only what the order still holds.
-- Checkout quota evidence is now per order line: active debit, exempt units accepted while unlimited, refunded units, released debit evidence, and a hashed native cart key. A later quota edit no longer retroactively charges units accepted while unlimited, and a pending checkout or order-pay retry still validates every current line.
-- Cancellation/failure restores only the active debit; a late payment callback re-acquires only released debit evidence, so historical orders are not retro-debited. Pure exempt refunds write no quantity evidence, and refunds on released debit consume their capacity without restoring current quota.
-- Order-item identity is rebound only by the exact nonempty cart-key hash plus the stable Campaign product row; unmatched holds restore their active debit once and detach the key, leaving refund markers on the old line.
-- Saving a released order item does not reacquire Campaign quota. Admin quantity preflight shares the same per-line calculation as the final line write.
-- Saving unrelated Campaign changes no longer overwrites quantities. Removing and re-adding the same item keeps its quota.
-- Products with a legacy positive sales limit require the merchant to confirm how many units actually remain before Campaign checkout is enabled.
-
-## 1.4.7 — 2026-12-10
+## 1.4.7 — 2026-12-11
 
 ### Added
 
@@ -32,6 +21,11 @@ All notable changes to NOW Campaign Storefronts for WooCommerce are documented h
 - Bricks Campaign Products Query follows Campaign lifecycle and section visibility.
 - Campaign report date and time filters consistently use the store timezone for local inputs.
 - Campaign Price labels in the editor and variation picker can now be translated.
+- Cancelled and failed orders restore only the active Campaign quantity hold; a late payment callback re-acquires only released evidence, so historical orders are not retroactively charged.
+- Refunds on released holds consume their capacity without restoring current quota, and refunds of units accepted while unlimited write no quantity evidence.
+- Rebuilt order lines are matched only by the exact WooCommerce cart identity and Campaign product; unmatched holds release their active quantity once and never transfer refund evidence.
+- Saving a released order item no longer reacquires Campaign quantity, and the admin quantity preflight shares the same per-line calculation as the final save.
+- Saving unrelated Campaign changes no longer overwrites remaining quantities, and removing and re-adding an item keeps its quota.
 
 ### Changed
 
@@ -41,6 +35,10 @@ All notable changes to NOW Campaign Storefronts for WooCommerce are documented h
 - Campaign report refunded orders now include quantity-only and partial refunds.
 - Campaign report summary and product performance share one paid-order traversal.
 - The admin report summary now includes cancelled and refunded order counts.
+- Campaign quantity now means units remaining: leave it blank for unlimited, or enter 0 to stop Campaign sales. Regular store sales still use WooCommerce inventory without consuming Campaign quota.
+- Checkout reserves Campaign quantity without scanning past orders; failure, cancellation, and restocking refunds return only what the order still holds.
+- Campaign checkout records each order line separately, including units accepted while the Campaign product was unlimited, and revalidates every current line on pending checkout retries and order-pay.
+- Products with a legacy positive sales limit require the merchant to confirm how many units actually remain before Campaign checkout is enabled.
 
 ## 1.4.6 — 2026-08-24
 
