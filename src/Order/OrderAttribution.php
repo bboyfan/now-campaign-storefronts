@@ -13,6 +13,7 @@ final class OrderAttribution {
 	public const BASE_PRICE = '_woo_campaign_base_price';
 	public const CAMPAIGN_TITLE = '_woo_campaign_title';
 	public const CAMPAIGN_SLUG = '_woo_campaign_slug';
+	public const CART_KEY = '_nowcastf_cart_key';
 
 	public function register(): void {
 		add_action( 'woocommerce_checkout_create_order_line_item', [ $this, 'persist' ], 10, 4 );
@@ -34,6 +35,11 @@ final class OrderAttribution {
 			if ( '' !== $value && 0 !== $value ) {
 				$item->add_meta_data( $key, $value, true );
 			}
+		}
+		if ( '' !== $cartItemKey ) {
+			// The native cart item key survives WooCommerce order-item rebuilds;
+			// only its hash is stored so the ledger can rebind an exact line.
+			$item->add_meta_data( self::CART_KEY, hash( 'sha256', $cartItemKey ), true );
 		}
 	}
 }

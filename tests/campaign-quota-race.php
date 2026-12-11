@@ -23,7 +23,9 @@ if ( ! class_exists( 'WooCommerce' ) ) {
 
 use Bboyfan\NowCampaignStorefronts\Campaign\CampaignRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\CampaignProduct;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\Quota;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\QuotaTable;
+use Bboyfan\NowCampaignStorefronts\CampaignProduct\QuotaUnavailable;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Repository as CampaignProductRepository;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Service as CampaignProductService;
 use Bboyfan\NowCampaignStorefronts\CampaignProduct\Table as CampaignProductTable;
@@ -31,6 +33,7 @@ use Bboyfan\NowCampaignStorefronts\CampaignSection\Repository as CampaignSection
 use Bboyfan\NowCampaignStorefronts\CampaignSection\Service as CampaignSectionService;
 use Bboyfan\NowCampaignStorefronts\Order\OrderAttribution;
 use Bboyfan\NowCampaignStorefronts\Order\OrderCampaignIndex;
+use Bboyfan\NowCampaignStorefronts\Pricing\CampaignPriceResolver;
 use Bboyfan\NowCampaignStorefronts\Product\ProductAdapter;
 
 $failures = [];
@@ -143,14 +146,17 @@ try {
 	$created['orders'][] = $orderOne->get_id();
 	$created['orders'][] = $orderTwo->get_id();
 
-	$spawn = static function ( int $orderId, string $ready, string $result, string $log ) use ( $worker, $barrier ): array {
+	$spawn = static function ( int $orderId, string $ready, string $result, string $log, string $mode = 'reserve', int $productRowId = 0, string $go = '' ) use ( $worker, $barrier ): array {
 		$command = escapeshellarg( PHP_BINARY )
 			. ' ' . escapeshellarg( $worker )
 			. ' ' . escapeshellarg( ABSPATH )
 			. ' ' . (int) $orderId
 			. ' ' . escapeshellarg( $barrier )
 			. ' ' . escapeshellarg( $ready )
-			. ' ' . escapeshellarg( $result );
+			. ' ' . escapeshellarg( $result )
+			. ' ' . escapeshellarg( $mode )
+			. ' ' . (int) $productRowId
+			. ' ' . escapeshellarg( $go );
 		$descriptor = [
 			1 => [ 'file', $log, 'w' ],
 			2 => [ 'file', $log, 'a' ],
@@ -239,6 +245,120 @@ try {
 	// Sanity: the numeric value never went negative.
 	$rawRemaining = $wpdb->get_var( $wpdb->prepare( 'SELECT remaining_quantity FROM ' . CampaignProductTable::name() . ' WHERE id = %d', $campaignProduct->id ) );
 	$check( '0' === (string) $rawRemaining, 'The stored remaining quantity is exactly zero.' );
+
+	/*
+	 * H2: an order accepted while unlimited keeps exempt evidence while a
+	 * merchant transaction changes the row to finite zero. The merchant UPDATE
+	 * starts from its own connection just before checkout COMMIT, so it blocks
+	 * on the checkout row lock and applies after the checkout transaction wins.
+	 */
+	$h2Go      = $baseDir . 'h2-go';
+	$h2Ready   = $baseDir . 'h2-ready';
+	$h2Result  = $baseDir . 'h2-result.json';
+	$h2Log     = $baseDir . 'h2-process.log';
+	$h2Started = $h2Result . '.started';
+	array_push( $cleanupFiles, $h2Go, $h2Ready, $h2Result, $h2Log, $h2Started );
+
+	$setQuota = static function ( ?int $remaining ) use ( $wpdb, $campaignProduct ): void {
+		$wpdb->update(
+			CampaignProductTable::name(),
+			[ 'remaining_quantity' => $remaining ],
+			[ 'id' => $campaignProduct->id ],
+			[ '%d' ],
+			[ '%d' ]
+		);
+	};
+	$quota = new Quota(
+		new CampaignPriceResolver(
+			new CampaignRepository(),
+			new CampaignProductRepository(),
+			new CampaignSectionRepository()
+		)
+	);
+
+	$setQuota( null );
+	$h2Order = $makeOrder();
+	$created['orders'][] = $h2Order->get_id();
+	$quota->reserve( $h2Order );
+	$h2Rows = $wpdb->get_results(
+		$wpdb->prepare(
+			"SELECT quantity, exempt_quantity, released FROM {$quotaTable} WHERE order_id = %d AND refund_id = 0",
+			$h2Order->get_id()
+		),
+		ARRAY_A
+	);
+	$h2Rows = is_array( $h2Rows ) ? $h2Rows : [];
+	$check( 1 === count( $h2Rows ) && 0 === (int) ( $h2Rows[0]['quantity'] ?? -1 ) && 1 === (int) ( $h2Rows[0]['exempt_quantity'] ?? 0 ), 'The H2 order starts with one exempt unit and no debit.' );
+
+	$merchant = $spawn( $h2Order->get_id(), $h2Ready, $h2Result, $h2Log, 'merchant', $campaignProduct->id, $h2Go );
+	$processes[] = $merchant;
+	$deadline = microtime( true ) + 30;
+	while ( ! file_exists( $h2Ready ) && microtime( true ) < $deadline ) {
+		usleep( 10000 );
+	}
+	$check( file_exists( $h2Ready ), 'The merchant worker booted with its own database connection.' );
+	if ( ! file_exists( $h2Ready ) ) {
+		throw new RuntimeException( 'The merchant worker did not become ready: ' . trim( (string) @file_get_contents( $h2Log ) ) );
+	}
+
+	$h2GoWritten = false;
+	$h2CommitFilter = static function ( string $query ) use ( &$h2GoWritten, $h2Go, $h2Result ): string {
+		if ( ! $h2GoWritten && 'COMMIT' === trim( $query ) ) {
+			$h2GoWritten = true;
+			file_put_contents( $h2Go, 'go' );
+			$deadline = microtime( true ) + 5;
+			while ( ! file_exists( $h2Result . '.started' ) && microtime( true ) < $deadline ) {
+				usleep( 5000 );
+			}
+			usleep( 250000 );
+		}
+		return $query;
+	};
+	add_filter( 'query', $h2CommitFilter, 999999 );
+	try {
+		$quota->reserve( $h2Order );
+	} finally {
+		remove_filter( 'query', $h2CommitFilter, 999999 );
+	}
+	$check( $h2GoWritten, 'The checkout transaction signalled the merchant UPDATE immediately before COMMIT.' );
+
+	$merchantExit = proc_close( $merchant[0] );
+	$check( 0 === $merchantExit, 'The merchant worker exited successfully.' );
+	$merchantPayload = json_decode( (string) @file_get_contents( $h2Result ), true );
+	$merchantPayload = is_array( $merchantPayload ) ? $merchantPayload : [];
+	$check( true === ( $merchantPayload['ok'] ?? false ), 'The merchant transaction committed the finite-zero edit.' );
+	$check( (int) ( $merchantPayload['blocked_ms'] ?? 0 ) >= 10, 'The independent merchant UPDATE blocked on the checkout row lock.' );
+	$check(
+		'' !== (string) ( $merchantPayload['connection'] ?? '' ) && (string) $merchantPayload['connection'] !== (string) ( $payloadOne['connection'] ?? '' ),
+		'The merchant edit used a separate database connection from the checkout process.'
+	);
+
+	$h2Remaining = $products->find( $campaignProduct->id, true )?->remainingQuantity;
+	$check( 0 === $h2Remaining, 'The merchant finite-zero edit is stored after the checkout transaction commits.' );
+	$h2Rows = $wpdb->get_results(
+		$wpdb->prepare(
+			"SELECT quantity, exempt_quantity, released FROM {$quotaTable} WHERE order_id = %d AND refund_id = 0",
+			$h2Order->get_id()
+		),
+		ARRAY_A
+	);
+	$h2Rows = is_array( $h2Rows ) ? $h2Rows : [];
+	$check( 1 === count( $h2Rows ) && 0 === (int) ( $h2Rows[0]['quantity'] ?? -1 ) && 1 === (int) ( $h2Rows[0]['exempt_quantity'] ?? 0 ), 'The finite-zero edit does not convert or charge the exempt unit.' );
+
+	// The same finite-zero setting seen before the lock also keeps evidence.
+	$quota->reserve( $h2Order );
+	$check( 0 === $products->find( $campaignProduct->id, true )?->remainingQuantity, 'Exempt evidence survives a finite-zero edit before the checkout lock.' );
+
+	$freshOrder = $makeOrder();
+	$created['orders'][] = $freshOrder->get_id();
+	$freshRejected = false;
+	try {
+		$quota->reserve( $freshOrder );
+	} catch ( QuotaUnavailable $error ) {
+		$freshRejected = true;
+	}
+	$check( $freshRejected, 'A new order without evidence is refused by the finite-zero edit.' );
+	$check( 0 === $products->find( $campaignProduct->id, true )?->remainingQuantity, 'The refused new order leaves the finite-zero value unchanged.' );
 } catch ( Throwable $error ) {
 	$failures[] = $error->getMessage();
 } finally {

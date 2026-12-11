@@ -182,7 +182,7 @@ try {
 		)
 	);
 	$quotaColumns = is_array( $quotaColumns ) ? $quotaColumns : [];
-	$quotaRequired = [ 'order_id', 'item_id', 'product_row_id', 'refund_id', 'quantity', 'refunded_quantity', 'released' ];
+	$quotaRequired = [ 'order_id', 'item_id', 'product_row_id', 'refund_id', 'quantity', 'exempt_quantity', 'refunded_quantity', 'released', 'cart_key' ];
 	$check( [] === array_values( array_diff( $quotaRequired, $quotaColumns ) ), 'Migration creates the complete quota ledger schema.' );
 
 	$quotaEngine = $wpdb->get_var(

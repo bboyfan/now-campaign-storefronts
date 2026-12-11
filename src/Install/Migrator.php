@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class Migrator {
-	public const DB_VERSION = '6';
+	public const DB_VERSION = '7';
 	private const OPTION_KEY = 'nowcastf_db_version';
 
 	/**
@@ -101,8 +101,10 @@ final class Migrator {
 			product_row_id BIGINT UNSIGNED NOT NULL,
 			refund_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
 			quantity BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			exempt_quantity BIGINT UNSIGNED NOT NULL DEFAULT 0,
 			refunded_quantity BIGINT UNSIGNED NOT NULL DEFAULT 0,
 			released TINYINT UNSIGNED NOT NULL DEFAULT 0,
+			cart_key CHAR(64) NOT NULL DEFAULT '',
 			PRIMARY KEY (order_id, item_id, refund_id),
 			KEY product_row_id (product_row_id)
 		) ENGINE=InnoDB {$charsetCollate};";
@@ -137,8 +139,10 @@ final class Migrator {
 				'product_row_id',
 				'refund_id',
 				'quantity',
+				'exempt_quantity',
 				'refunded_quantity',
 				'released',
+				'cart_key',
 			]
 		);
 		$this->assertInnoDb( $productsTable );

@@ -6,8 +6,10 @@ All notable changes to NOW Campaign Storefronts for WooCommerce are documented h
 
 - Campaign quantity now means units remaining: blank is unlimited, and zero is sold out. Regular store sales still use WooCommerce inventory without consuming Campaign quota.
 - Checkout reserves Campaign quota without scanning past orders. Failure, cancellation, and refunds that explicitly restock units return only what the order still holds.
-- Pending checkout retries and order-pay use the order's recorded quota requirement, so a failed reservation cannot slip through a later payment. Unlimited orders remain exempt after a later quota edit.
-- Saving a released order item does not reacquire Campaign quota. Admin quantity preflight shares the same active-hold calculation as the final line write, and rebinding or removing an order line no longer strands its hold.
+- Checkout quota evidence is now per order line: active debit, exempt units accepted while unlimited, refunded units, released debit evidence, and a hashed native cart key. A later quota edit no longer retroactively charges units accepted while unlimited, and a pending checkout or order-pay retry still validates every current line.
+- Cancellation/failure restores only the active debit; a late payment callback re-acquires only released debit evidence, so historical orders are not retro-debited. Pure exempt refunds write no quantity evidence, and refunds on released debit consume their capacity without restoring current quota.
+- Order-item identity is rebound only by the exact nonempty cart-key hash plus the stable Campaign product row; unmatched holds restore their active debit once and detach the key, leaving refund markers on the old line.
+- Saving a released order item does not reacquire Campaign quota. Admin quantity preflight shares the same per-line calculation as the final line write.
 - Saving unrelated Campaign changes no longer overwrites quantities. Removing and re-adding the same item keeps its quota.
 - Products with a legacy positive sales limit require the merchant to confirm how many units actually remain before Campaign checkout is enabled.
 

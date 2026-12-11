@@ -178,6 +178,7 @@ try {
 		$item->add_meta_data( OrderAttribution::BASE_PRICE, '100' );
 		$item->add_meta_data( OrderAttribution::CAMPAIGN_TITLE, get_the_title( $campaignIdForOrder ) );
 		$item->add_meta_data( OrderAttribution::CAMPAIGN_SLUG, get_post_field( 'post_name', $campaignIdForOrder ) );
+		$item->add_meta_data( OrderAttribution::CART_KEY, hash( 'sha256', wp_generate_password( 24, false, false ) ), true );
 		$order->add_item( $item );
 		$order->calculate_totals();
 		$order->save();
@@ -593,13 +594,15 @@ try {
 	$check( 0 === $remainingFor( $campaignProduct->id ), 'A refused zero-quantity order leaves zero unchanged.' );
 	$check( 0 === $ledgerCountFor( $zeroOrder->get_id() ), 'A refused zero-quantity order leaves no ledger row.' );
 
-	// NULL is unlimited: attributed and ordinary orders hold no quota rows.
+	// NULL is unlimited: attributed lines record exempt evidence, ordinary lines do not.
 	$setQuota( $campaignProduct->id, null );
 	$unlimitedOrder = $makeOrder( 'completed', 3 );
 	$created['orders'][] = $unlimitedOrder->get_id();
 	$quota->reserve( $unlimitedOrder );
 	$check( null === $remainingFor( $campaignProduct->id ), 'An unlimited Campaign item stays unlimited after checkout.' );
-	$check( 0 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'An unlimited attributed order creates no quota rows.' );
+	$unlimitedRows = $holdsFor( $unlimitedOrder->get_id() );
+	$check( 1 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'An unlimited attributed order records exempt evidence.' );
+	$check( 0 === (int) ( $unlimitedRows[0]['quantity'] ?? -1 ) && 3 === (int) ( $unlimitedRows[0]['exempt_quantity'] ?? 0 ), 'An unlimited order records zero debit and three exempt units.' );
 
 	$normalOrder = $makeOrder( 'completed', 2, false );
 	$created['orders'][] = $normalOrder->get_id();
@@ -623,6 +626,95 @@ try {
 	$quota->release( $transitionOrder );
 	$check( 3 === $remainingFor( $campaignProduct->id ), 'A closed hold is not replayed when the Campaign becomes limited again.' );
 
+	// Same content after a finite/unlimited toggle keeps its per-line debit.
+	$setQuota( $campaignProduct->id, 5 );
+	$switchOrder = $makeOrder( 'completed', 2 );
+	$created['orders'][] = $switchOrder->get_id();
+	$quota->reserve( $switchOrder );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'The toggle fixture holds its original debit.' );
+	$setQuota( $campaignProduct->id, null );
+	$quota->reserve( $switchOrder );
+	$setQuota( $campaignProduct->id, 5 );
+	$quota->reserve( $switchOrder );
+	$switchRows = $holdsFor( $switchOrder->get_id() );
+	$check( 5 === $remainingFor( $campaignProduct->id ) && 2 === (int) ( $switchRows[0]['quantity'] ?? 0 ) && 0 === (int) ( $switchRows[0]['exempt_quantity'] ?? -1 ), 'Paying the same content after a toggle neither re-debits nor converts backed units to exempt.' );
+	$dropOrder( $switchOrder );
+
+	// A new cart identity cannot inherit an old hold, but the restored active
+	// debit can fund the newly checked line in the same transaction.
+	$setQuota( $campaignProduct->id, 5 );
+	$replacementOrder = $makeOrder( 'pending', 1 );
+	$created['orders'][] = $replacementOrder->get_id();
+	$quota->reserve( $replacementOrder );
+	$replacementItem = current( $replacementOrder->get_items( 'line_item' ) );
+	if ( $replacementItem instanceof \WC_Order_Item_Product ) {
+		$replacementItem->update_meta_data( OrderAttribution::CART_KEY, hash( 'sha256', wp_generate_password( 24, false, false ) ) );
+		$replacementItem->save_meta_data();
+		$wpdb->insert(
+			QuotaTable::name(),
+			[
+				'order_id'        => $replacementOrder->get_id(),
+				'item_id'         => 999997,
+				'product_row_id'  => $campaignProduct->id,
+				'refund_id'       => 77,
+				'quantity'        => 0,
+				'refunded_quantity' => 0,
+				'released'        => 1,
+			],
+			[ '%d', '%d', '%d', '%d', '%d', '%d', '%d' ]
+		);
+		$wpdb->update(
+			QuotaTable::name(),
+			[ 'item_id' => 999997 ],
+			[ 'order_id' => $replacementOrder->get_id(), 'refund_id' => 0 ],
+			[ '%d' ],
+			[ '%d', '%d' ]
+		);
+		$quota->reserve( $replacementOrder );
+		$replacementRows = $ledgerFor( $replacementOrder->get_id() );
+		$newHold = null;
+		foreach ( $replacementRows as $replacementRow ) {
+			if ( (int) $replacementRow['item_id'] === (int) $replacementItem->get_id() ) {
+				$newHold = $replacementRow;
+			}
+		}
+		$refundMarkerStayed = false;
+		foreach ( $replacementRows as $replacementRow ) {
+			if ( 77 === (int) $replacementRow['refund_id'] && 999997 === (int) $replacementRow['item_id'] ) {
+				$refundMarkerStayed = true;
+			}
+		}
+		$check( 4 === $remainingFor( $campaignProduct->id ), 'A replacement with a different cart key charges the new line only from the released unit.' );
+		$check( $newHold && 1 === (int) $newHold['quantity'] && 0 === (int) $newHold['exempt_quantity'], 'The replacement hold carries no transferred evidence.' );
+		$check( $refundMarkerStayed, 'An unmatched refund marker stays with its old order line.' );
+	}
+	$dropOrder( $replacementOrder );
+
+	// A pure exempt refund is not a quantity refund.
+	$setQuota( $campaignProduct->id, null );
+	$exemptRefundOrder = $makeOrder( 'completed', 3 );
+	$created['orders'][] = $exemptRefundOrder->get_id();
+	$quota->reserve( $exemptRefundOrder );
+	$exemptRefundItem = current( $exemptRefundOrder->get_items( 'line_item' ) );
+	if ( $exemptRefundItem instanceof \WC_Order_Item_Product ) {
+		$exemptRefund = wc_create_refund(
+			[
+				'amount'        => 90,
+				'reason'        => 'NOW Campaign pure exempt refund test',
+				'order_id'      => $exemptRefundOrder->get_id(),
+				'restock_items' => true,
+				'line_items'    => [
+					$exemptRefundItem->get_id() => [ 'qty' => 2, 'refund_total' => 180 ],
+				],
+			]
+		);
+		$check( ! is_wp_error( $exemptRefund ), 'A pure exempt restocking refund was created.' );
+		$exemptRows = $holdsFor( $exemptRefundOrder->get_id() );
+		$check( 1 === $ledgerCountFor( $exemptRefundOrder->get_id() ), 'A pure exempt refund writes no refund marker.' );
+		$check( 0 === (int) ( $exemptRows[0]['quantity'] ?? -1 ) && 3 === (int) ( $exemptRows[0]['exempt_quantity'] ?? 0 ) && 0 === (int) ( $exemptRows[0]['refunded_quantity'] ?? -1 ), 'A pure exempt refund leaves the exempt evidence untouched.' );
+	}
+	$dropOrder( $exemptRefundOrder );
+
 	// Failure releases the hold once; re-pay reacquires it in full.
 	$setQuota( $campaignProduct->id, 5 );
 	$rePayOrder = $makeOrder( 'completed', 2 );
@@ -638,19 +730,19 @@ try {
 	$quota->reserve( $rePayOrder );
 	$check( 3 === $remainingFor( $campaignProduct->id ), 'Re-paying the same persisted order does not double hold.' );
 
-	// releasedOnly applies only to an order with released evidence.
+	// reacquire() applies only to an order with released evidence.
 	$neverHeld = $makeOrder( 'completed', 1 );
 	$created['orders'][] = $neverHeld->get_id();
-	$quota->reserve( $neverHeld, true );
-	$check( 3 === $remainingFor( $campaignProduct->id ), 'releasedOnly does not hold an order that never held quota.' );
-	$check( 0 === $ledgerCountFor( $neverHeld->get_id() ), 'releasedOnly leaves no ledger row for an unheld order.' );
+	$quota->reacquire( $neverHeld );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'reacquire does not hold an order that never held quota.' );
+	$check( 0 === $ledgerCountFor( $neverHeld->get_id() ), 'reacquire leaves no ledger row for an unheld order.' );
 
 	// Late payment reacquires only when current quota allows it.
 	$quota->release( $rePayOrder );
 	$setQuota( $campaignProduct->id, 1 );
 	$lateRejected = false;
 	try {
-		$quota->reserve( $rePayOrder, true );
+		$quota->reacquire( $rePayOrder );
 	} catch ( QuotaUnavailable $error ) {
 		$lateRejected = true;
 	}
@@ -658,7 +750,7 @@ try {
 	$check( 1 === $remainingFor( $campaignProduct->id ), 'A refused late payment leaves quota unchanged.' );
 	$quota->release( $rePayOrder ); // Still released; keeps the assertion below about no partial writes.
 	$setQuota( $campaignProduct->id, 2 );
-	$quota->reserve( $rePayOrder, true );
+	$quota->reacquire( $rePayOrder );
 	$check( 0 === $remainingFor( $campaignProduct->id ), 'A late payment reacquires the released quantity when quota allows it.' );
 	$quota->release( $rePayOrder );
 	$check( 2 === $remainingFor( $campaignProduct->id ), 'The reacquired late-payment hold can be released.' );
@@ -683,7 +775,7 @@ try {
 		return $gateways;
 	};
 	add_filter( 'woocommerce_available_payment_gateways', $gatewayFilter );
-	$lifecycle = new QuotaLifecycle( $quota, $products );
+	$lifecycle = new QuotaLifecycle( $quota );
 
 	$setQuota( $campaignProduct->id, 1 );
 	$retryOrder = $makeOrder( 'pending', 2 );
@@ -697,7 +789,6 @@ try {
 		$firstRejected = true;
 	}
 	$check( $firstRejected, 'A new finite order is refused when its full quantity cannot be held.' );
-	$check( '1' === (string) $retryOrder->get_meta( QuotaLifecycle::QUOTA_REQUIRED_META, true ), 'A finite checkout records that quota is required.' );
 	$check( 0 === $ledgerCountFor( $retryOrder->get_id() ), 'A refused checkout leaves the pending order without a hold.' );
 	wc_clear_notices();
 	$_POST['payment_method'] = $testGateway->id;
@@ -707,7 +798,6 @@ try {
 	$check( 0 === $ledgerCountFor( $retryOrder->get_id() ), 'Order-pay refusal creates no ledger row.' );
 	unset( $_POST['payment_method'] );
 	wc_clear_notices();
-	$lifecycle->rememberResumedOrder( $retryOrder->get_id() );
 	$retryRejected = false;
 	try {
 		$lifecycle->reserveClassicOrder( $retryOrder->get_id(), [], $retryOrder );
@@ -726,7 +816,6 @@ try {
 	$created['orders'][] = $legacyFailed->get_id();
 	$legacyFailed->set_payment_method( $testGateway->id );
 	$legacyFailed->save();
-	$lifecycle->rememberResumedOrder( $legacyFailed->get_id() );
 	$legacyFailedRejected = false;
 	try {
 		$lifecycle->reserveClassicOrder( $legacyFailed->get_id(), [], $legacyFailed );
@@ -743,14 +832,80 @@ try {
 	$unlimitedOrder->set_payment_method( $testGateway->id );
 	$unlimitedOrder->save();
 	$lifecycle->reserveClassicOrder( $unlimitedOrder->get_id(), [], $unlimitedOrder );
-	$check( '0' === (string) $unlimitedOrder->get_meta( QuotaLifecycle::QUOTA_REQUIRED_META, true ), 'An unlimited checkout records that no hold is required.' );
-	$check( 0 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'An unlimited checkout creates no ledger row.' );
+	$unlimitedRows = $holdsFor( $unlimitedOrder->get_id() );
+	$check( 1 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'An unlimited checkout records per-item exempt evidence.' );
+	$check( 0 === (int) ( $unlimitedRows[0]['quantity'] ?? -1 ) && 2 === (int) ( $unlimitedRows[0]['exempt_quantity'] ?? 0 ), 'An unlimited checkout records quantity zero plus exempt units.' );
 	$setQuota( $campaignProduct->id, 1 );
-	$lifecycle->rememberResumedOrder( $unlimitedOrder->get_id() );
 	$lifecycle->reserveClassicOrder( $unlimitedOrder->get_id(), [], $unlimitedOrder );
 	$check( 1 === $remainingFor( $campaignProduct->id ), 'A later finite edit does not retroactively charge an unlimited order.' );
-	$check( 0 === $ledgerCountFor( $unlimitedOrder->get_id() ), 'A later finite edit leaves the unlimited order without a hold.' );
+	$unlimitedRows = $holdsFor( $unlimitedOrder->get_id() );
+	$check( 0 === (int) ( $unlimitedRows[0]['quantity'] ?? -1 ) && 2 === (int) ( $unlimitedRows[0]['exempt_quantity'] ?? 0 ), 'A later finite edit keeps the exempt evidence untouched.' );
 	$dropOrder( $unlimitedOrder );
+
+	// Admin edits keep the active debit through unlimited increases, record new
+	// units as exempt, and never reacquire a released hold.
+	$setQuota( $campaignProduct->id, 5 );
+	$adminOrder = $makeOrder( 'completed', 1 );
+	$created['orders'][] = $adminOrder->get_id();
+	$quota->reserve( $adminOrder );
+	$adminItem = current( $adminOrder->get_items( 'line_item' ) );
+	if ( $adminItem instanceof \WC_Order_Item_Product ) {
+		$setQuota( $campaignProduct->id, null );
+		$adminItem->set_quantity( 3 );
+		$adminItem->save();
+		$quota->syncItem( $adminOrder, $adminItem, 3 );
+		$adminRows = $holdsFor( $adminOrder->get_id() );
+		$check( 1 === (int) ( $adminRows[0]['quantity'] ?? 0 ) && 2 === (int) ( $adminRows[0]['exempt_quantity'] ?? 0 ), 'An unlimited admin increase preserves the active debit and adds exempt units.' );
+
+		$setQuota( $campaignProduct->id, 10 );
+		$adminItem->set_quantity( 5 );
+		$adminItem->save();
+		$quota->syncItem( $adminOrder, $adminItem, 5 );
+		$adminRows = $holdsFor( $adminOrder->get_id() );
+		$check( 8 === $remainingFor( $campaignProduct->id ) && 3 === (int) ( $adminRows[0]['quantity'] ?? 0 ) && 2 === (int) ( $adminRows[0]['exempt_quantity'] ?? 0 ), 'Quantity added over exempt evidence is revalidated and debited when the setting is finite.' );
+
+		$quota->release( $adminOrder );
+		$adminRows = $holdsFor( $adminOrder->get_id() );
+		$check( 11 === $remainingFor( $campaignProduct->id ) && 1 === (int) ( $adminRows[0]['released'] ?? 0 ) && 3 === (int) ( $adminRows[0]['quantity'] ?? 0 ), 'Cancellation restores only the active debit and keeps it as released evidence.' );
+		$beforeAdminSave = $holdsFor( $adminOrder->get_id() );
+		$quota->previewItemChanges( $adminOrder, [ $adminItem->get_id() => 7 ] );
+		$quota->syncItem( $adminOrder, $adminItem, 7 );
+		$afterAdminSave = $holdsFor( $adminOrder->get_id() );
+		$check( $beforeAdminSave === $afterAdminSave, 'Admin preview and save write nothing on a released hold.' );
+	}
+	$dropOrder( $adminOrder );
+	$setQuota( $campaignProduct->id, 5 );
+
+	// A late payment callback caps reacquisition to released units, records a
+	// refusal note, and stays idempotent when the event repeats.
+	$setQuota( $campaignProduct->id, 5 );
+	$lateOrder = $makeOrder( 'completed', 2 );
+	$created['orders'][] = $lateOrder->get_id();
+	$quota->reserve( $lateOrder );
+	$lifecycle->statusChanged( $lateOrder->get_id(), 'completed', 'cancelled', $lateOrder );
+	$setQuota( $campaignProduct->id, 1 );
+	$lifecycle->statusChanged( $lateOrder->get_id(), 'cancelled', 'processing', $lateOrder );
+	$notes = wc_get_order_notes( [ 'order_id' => $lateOrder->get_id(), 'limit' => 20 ] );
+	$noteText = '';
+	foreach ( $notes as $note ) {
+		$noteText .= ' ' . (string) $note->content;
+	}
+	$check( 1 === $remainingFor( $campaignProduct->id ), 'A refused late payment leaves quota unchanged.' );
+	$check( false !== strpos( $noteText, 'could not be re-acquired' ), 'A refused late payment records a note on the order.' );
+	$lateItem = current( $lateOrder->get_items( 'line_item' ) );
+	if ( $lateItem instanceof \WC_Order_Item_Product ) {
+		$lateItem->set_quantity( 4 );
+		$lateItem->save();
+	}
+	$setQuota( $campaignProduct->id, 5 );
+	$lifecycle->statusChanged( $lateOrder->get_id(), 'cancelled', 'processing', $lateOrder );
+	$lateRows = $holdsFor( $lateOrder->get_id() );
+	$check( 3 === $remainingFor( $campaignProduct->id ) && 2 === (int) ( $lateRows[0]['quantity'] ?? 0 ), 'A late payment reacquires only the two released units, not the newly edited quantity.' );
+	$lifecycle->statusChanged( $lateOrder->get_id(), 'processing', 'processing', $lateOrder );
+	$check( 3 === $remainingFor( $campaignProduct->id ), 'Repeating the late payment event is idempotent.' );
+	$dropOrder( $lateOrder );
+	$setQuota( $campaignProduct->id, 5 );
+
 	remove_filter( 'woocommerce_available_payment_gateways', $gatewayFilter );
 
 	// Woo resumes a pending order by deleting and recreating its lines. Re-key
@@ -776,6 +931,25 @@ try {
 		$check( (int) $mappingItem->get_id() === (int) ( $mappingRows[0]['item_id'] ?? 0 ), 'The existing hold follows the current order item ID.' );
 	}
 	$dropOrder( $mappingOrder );
+
+	$setQuota( $campaignProduct->id, null );
+	$exemptMappingOrder = $makeOrder( 'pending', 2 );
+	$created['orders'][] = $exemptMappingOrder->get_id();
+	$quota->reserve( $exemptMappingOrder );
+	$exemptMappingItem = current( $exemptMappingOrder->get_items( 'line_item' ) );
+	if ( $exemptMappingItem instanceof \WC_Order_Item_Product ) {
+		$wpdb->update(
+			QuotaTable::name(),
+			[ 'item_id' => 999996 ],
+			[ 'order_id' => $exemptMappingOrder->get_id(), 'refund_id' => 0 ],
+			[ '%d' ],
+			[ '%d', '%d' ]
+		);
+		$quota->reserve( $exemptMappingOrder );
+		$exemptMappingRows = $holdsFor( $exemptMappingOrder->get_id() );
+		$check( (int) $exemptMappingItem->get_id() === (int) ( $exemptMappingRows[0]['item_id'] ?? 0 ) && 0 === (int) ( $exemptMappingRows[0]['quantity'] ?? -1 ) && 2 === (int) ( $exemptMappingRows[0]['exempt_quantity'] ?? 0 ), 'Exempt evidence follows the exact cart identity without becoming a debit.' );
+	}
+	$dropOrder( $exemptMappingOrder );
 
 	$setQuota( $campaignProduct->id, 5 );
 	$orphanOrder = $makeOrder( 'pending', 2 );
@@ -828,6 +1002,7 @@ try {
 		$secondPreviewItem->add_meta_data( OrderAttribution::CAMPAIGN_PRODUCT_ID, $campaignProduct->id );
 		$secondPreviewItem->add_meta_data( OrderAttribution::CAMPAIGN_PRICE, '90' );
 		$secondPreviewItem->add_meta_data( OrderAttribution::BASE_PRICE, '100' );
+		$secondPreviewItem->add_meta_data( OrderAttribution::CART_KEY, hash( 'sha256', wp_generate_password( 24, false, false ) ), true );
 		$previewOrder->add_item( $secondPreviewItem );
 		$previewOrder->calculate_totals();
 		$previewOrder->save();
@@ -922,6 +1097,7 @@ try {
 				$item->set_total( $quantity * 80 );
 				$item->add_meta_data( OrderAttribution::CAMPAIGN_ID, $campaignId );
 				$item->add_meta_data( OrderAttribution::CAMPAIGN_PRODUCT_ID, $rowId );
+				$item->add_meta_data( OrderAttribution::CART_KEY, hash( 'sha256', wp_generate_password( 24, false, false ) ), true );
 				$order->add_item( $item );
 			}
 			$order->calculate_totals();
@@ -951,6 +1127,90 @@ try {
 		$check( 2 === $ledgerCountFor( $combined->get_id() ), 'A multi-item order writes one hold per Campaign item.' );
 		$quota->release( $combined );
 		$check( 10 === $remainingFor( $campaignProduct->id ) && 1 === $remainingFor( $productRowB->id ), 'Releasing a multi-item order restores every Campaign item.' );
+	}
+
+	// One order can mix finite lines, an unlimited line, another Campaign and
+	// an ordinary WooCommerce line. Each attributed line keeps its own evidence.
+	$productC = new \WC_Product_Simple();
+	$productC->set_name( 'NOW Campaign Stock Test C ' . $suffix );
+	$productC->set_regular_price( '70' );
+	$productC->set_status( 'publish' );
+	$productC->save();
+	$created['products'][] = $productC->get_id();
+	$campaignTwoId = wp_insert_post(
+		[
+			'post_type'   => 'nowcastf_campaign',
+			'post_status' => 'publish',
+			'post_title'  => 'NOW Campaign Stock Test Two ' . $suffix,
+			'post_name'   => 'now-campaign-stock-test-two-' . strtolower( $suffix ),
+		],
+		true
+	);
+	if ( is_wp_error( $campaignTwoId ) ) {
+		throw new RuntimeException( $campaignTwoId->get_error_message() );
+	}
+	$created['campaigns'][] = (int) $campaignTwoId;
+	$sectionTwoId = $sectionService->ensureDefault( $campaignTwoId );
+	$productService->replace(
+		(int) $campaignTwoId,
+		[
+			[
+				'saleable_id'        => $productC->get_id(),
+				'section_id'         => $sectionTwoId,
+				'campaign_price'     => '70',
+				'remaining_quantity' => 2,
+				'status'             => 'active',
+				'display_order'      => 0,
+			],
+		],
+		false
+	);
+	$campaignProductC = $products->forCampaign( (int) $campaignTwoId )[0] ?? null;
+	$check( $campaignProductC instanceof CampaignProduct, 'A second Campaign item was added for the mixed-order check.' );
+	if ( $campaignProductC instanceof CampaignProduct && $productRowB instanceof CampaignProduct ) {
+		$setQuota( $campaignProduct->id, 5 );
+		$setQuota( $productRowB->id, null );
+		$mixedOrder = wc_create_order();
+		$mixedLines = [
+			[ $campaignId, $campaignProduct->id, $product->get_id(), 2 ],
+			[ $campaignId, $productRowB->id, $productB->get_id(), 3 ],
+			[ (int) $campaignTwoId, $campaignProductC->id, $productC->get_id(), 1 ],
+			[ 0, 0, $product->get_id(), 2 ],
+		];
+		foreach ( $mixedLines as [ $lineCampaignId, $lineRowId, $lineProductId, $lineQuantity ] ) {
+			$lineItem = new \WC_Order_Item_Product();
+			$lineItem->set_product_id( $lineProductId );
+			$lineItem->set_variation_id( 0 );
+			$lineItem->set_quantity( $lineQuantity );
+			$lineItem->set_name( (string) get_the_title( $lineProductId ) );
+			$lineItem->set_total( $lineQuantity * 70 );
+			if ( $lineCampaignId > 0 && $lineRowId > 0 ) {
+				$lineItem->add_meta_data( OrderAttribution::CAMPAIGN_ID, $lineCampaignId );
+				$lineItem->add_meta_data( OrderAttribution::CAMPAIGN_PRODUCT_ID, $lineRowId );
+				$lineItem->add_meta_data( OrderAttribution::CART_KEY, hash( 'sha256', wp_generate_password( 24, false, false ) ), true );
+			}
+			$mixedOrder->add_item( $lineItem );
+		}
+		$mixedOrder->calculate_totals();
+		$mixedOrder->save();
+		$mixedOrder->set_status( 'completed' );
+		$mixedOrder->save();
+		$created['orders'][] = $mixedOrder->get_id();
+		$quota->reserve( $mixedOrder );
+		$mixedItems = array_values( $mixedOrder->get_items( 'line_item' ) );
+		$mixedRows = [];
+		foreach ( $ledgerFor( $mixedOrder->get_id() ) as $mixedRow ) {
+			if ( 0 === (int) $mixedRow['refund_id'] ) {
+				$mixedRows[ (int) $mixedRow['item_id'] ] = $mixedRow;
+			}
+		}
+		$check( 3 === $remainingFor( $campaignProduct->id ) && null === $remainingFor( $productRowB->id ) && 1 === $remainingFor( $campaignProductC->id ), 'A mixed order deducts only its finite Campaign lines.' );
+		$check( 3 === $ledgerCountFor( $mixedOrder->get_id() ), 'A mixed order writes evidence for each attributed line and none for the ordinary line.' );
+		$check( isset( $mixedItems[0], $mixedItems[1], $mixedItems[2], $mixedItems[3] ), 'The mixed order has all four lines.' );
+		$check( 2 === (int) ( $mixedRows[ (int) $mixedItems[0]->get_id() ]['quantity'] ?? -1 ) && 3 === (int) ( $mixedRows[ (int) $mixedItems[1]->get_id() ]['exempt_quantity'] ?? -1 ) && 1 === (int) ( $mixedRows[ (int) $mixedItems[2]->get_id() ]['quantity'] ?? -1 ) && ! isset( $mixedRows[ (int) $mixedItems[3]->get_id() ] ), 'The mixed order records active debit, exempt units, second-Campaign debit, and no ordinary line.' );
+		$quota->release( $mixedOrder );
+		$check( 5 === $remainingFor( $campaignProduct->id ) && 2 === $remainingFor( $campaignProductC->id ), 'Releasing a mixed order restores only its finite active debit.' );
+		$dropOrder( $mixedOrder );
 	}
 
 	/*
@@ -986,6 +1246,44 @@ try {
 		$wpdb->suppress_errors( (bool) $state->suppress );
 		$wpdb->last_error = '';
 	};
+
+	// A failed exempt-evidence insert rolls back an earlier finite debit in the
+	// same order; the unlimited line must not leave partial evidence either.
+	if ( $productRowB instanceof CampaignProduct ) {
+		$setQuota( $campaignProduct->id, 5 );
+		$setQuota( $productRowB->id, null );
+		$atomicOrder = wc_create_order();
+		foreach ( [ [ $productRowB->id, $productB->get_id(), 2 ], [ $campaignProduct->id, $product->get_id(), 1 ] ] as [ $atomicRowId, $atomicProductId, $atomicQuantity ] ) {
+			$atomicItem = new \WC_Order_Item_Product();
+			$atomicItem->set_product_id( $atomicProductId );
+			$atomicItem->set_variation_id( 0 );
+			$atomicItem->set_quantity( $atomicQuantity );
+			$atomicItem->set_name( (string) get_the_title( $atomicProductId ) );
+			$atomicItem->set_total( $atomicQuantity * 70 );
+			$atomicItem->add_meta_data( OrderAttribution::CAMPAIGN_ID, $campaignId );
+			$atomicItem->add_meta_data( OrderAttribution::CAMPAIGN_PRODUCT_ID, $atomicRowId );
+			$atomicItem->add_meta_data( OrderAttribution::CART_KEY, hash( 'sha256', wp_generate_password( 24, false, false ) ), true );
+			$atomicOrder->add_item( $atomicItem );
+		}
+		$atomicOrder->calculate_totals();
+		$atomicOrder->save();
+		$atomicOrder->set_status( 'completed' );
+		$atomicOrder->save();
+		$created['orders'][] = $atomicOrder->get_id();
+		$state  = $injectFailure( 'insert' );
+		$caught = null;
+		try {
+			$quota->reserve( $atomicOrder );
+		} catch ( Throwable $error ) {
+			$caught = $error;
+		} finally {
+			$releaseInjection( $state );
+		}
+		$check( $state->hit, 'The atomic rollback fixture injected a quota evidence insert failure.' );
+		$check( $caught instanceof RuntimeException && ! ( $caught instanceof QuotaUnavailable ), 'The exempt-evidence insert failure aborts the whole transaction.' );
+		$check( 5 === $remainingFor( $campaignProduct->id ) && null === $remainingFor( $productRowB->id ), 'The finite debit is rolled back with the failed unlimited evidence write.' );
+		$check( 0 === $ledgerCountFor( $atomicOrder->get_id() ), 'A failed mixed insert leaves no hold row for either line.' );
+	}
 
 	foreach ( [ 'update', 'insert', 'commit' ] as $failureKind ) {
 		$setQuota( $campaignProduct->id, 5 );

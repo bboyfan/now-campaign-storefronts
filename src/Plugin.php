@@ -104,7 +104,7 @@ final class Plugin {
 		$reportController = new CampaignReportController( $reportShare, $reportCache );
 		$campaignDuplicator = new CampaignDuplicator( $campaigns, $campaignSections, $campaignProducts, $reportShare );
 
-		( new QuotaLifecycle( $quota, $campaignProducts ) )->register();
+		( new QuotaLifecycle( $quota ) )->register();
 		( new CartPriceApplier( $priceResolver, $bulkPricing ) )->register();
 		( new CartValidator( $priceResolver, $products, $stock ) )->register();
 		( new AjaxController( $cart ) )->register();
